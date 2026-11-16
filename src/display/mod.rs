@@ -281,6 +281,33 @@ impl<'d> Display<'d> {
         self.transfer(x, y, w, h, pixels)
     }
 
+    /// Draws a `w * h` rectangle at (`x`, `y`) by having `fill` render it a band of
+    /// rows at a time into the internal DMA strip. `fill(first_row, band)` receives the
+    /// band's first row (relative to `y`) and a `w * rows` slice to fill completely.
+    ///
+    /// Useful when the source isn't in panel byte order or isn't DMA-reachable
+    /// (e.g. a PSRAM frame buffer): the conversion happens during the copy.
+    pub fn draw_with(
+        &mut self,
+        x: u16,
+        y: u16,
+        w: u16,
+        h: u16,
+        mut fill: impl FnMut(u16, &mut [Rgb565]),
+    ) -> Result<(), EspError> {
+        self.check_rect(x, y, w, h);
+        let lines_per_strip = (self.strip.len() / usize::from(w)).min(usize::from(h)) as u16;
+        let mut row = 0;
+        while row < h {
+            let lines = lines_per_strip.min(h - row);
+            let n = usize::from(w) * usize::from(lines);
+            fill(row, &mut self.strip[..n]);
+            self.transfer(x, y + row, w, lines, &self.strip[..n])?;
+            row += lines;
+        }
+        Ok(())
+    }
+
     /// Fills a rectangle with a solid colour.
     pub fn fill_rect(
         &mut self,

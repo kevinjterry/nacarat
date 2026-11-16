@@ -16,3 +16,23 @@ CONFIG_PTHREAD_TASK_STACK_SIZE_DEFAULT=4096
 # (bootloader dies with "Illegal instruction" at its entry point).
 CONFIG_ESP32P4_SELECTS_REV_LESS_V3=y
 CONFIG_ESP32P4_REV_MIN_100=y
+
+# 1 ms scheduler tick (Waveshare's camera examples use this; 10 ms is too coarse for video).
+CONFIG_FREERTOS_HZ=1000
+
+# PSRAM (32 MB on this board) for camera and frame buffers.
+CONFIG_SPIRAM=y
+CONFIG_IDF_EXPERIMENTAL_FEATURES=y
+CONFIG_SPIRAM_SPEED_200M=y
+
+# Camera: OV5647 over MIPI-CSI, 1280x960 2x2-binned RAW10 @ 45 fps (full field of view).
+CONFIG_CAMERA_OV5647=y
+CONFIG_CAMERA_OV5647_MIPI_RAW10_1280X960_BINNING_45FPS=y
+CONFIG_CAMERA_OV5647_MIPI_DEFAULT_FMT_RAW10_1280X960_BINNING_45FPS=y
+# ISP task that runs auto exposure / auto white balance from ISP statistics.
+CONFIG_ESP_VIDEO_ENABLE_ISP_PIPELINE_CONTROLLER=y
+
+# esp-idf-hal links ESP-IDF's legacy I2C driver; esp_video uses the new i2c_master
+# driver. IDF aborts at boot if both are linked unless this is set. Safe as long as
+# we never use esp-idf-hal's I2cDriver (legacy) on the same port as the camera.
+CONFIG_I2C_SKIP_LEGACY_CONFLICT_CHECK=y

@@ -19,9 +19,16 @@ opt-level = "z"
 
 [dependencies]
 log = "0.4"
+embedded-graphics = "0.8"
 esp-idf-svc = { version = "0.53", features = ["critical-section", "embassy-time-driver", "embassy-sync"] }
 # Remove `generic-queue-8` if you plan to use `embassy-time` WITH `embassy-executor`
 embassy-time = { version = "0.5", features = ["generic-queue-8"] }
 
 [build-dependencies]
 embuild = "0.33.5"
+
+# Camera stack: esp_video (V4L2-style API over MIPI-CSI + ISP + auto exposure/white
+# balance) pulls in esp_cam_sensor (OV5647 driver) and esp_ipa from the component registry.
+[[package.metadata.esp-idf-sys.extra_components]]
+remote_component = { name = "espressif/esp_video", version = "2.6.*" }
+bindings_header = "src/camera/bindings.h"

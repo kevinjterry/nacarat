@@ -1,0 +1,149 @@
+//! Screen layout and the controls drawn around the viewfinder.
+//!
+//! UI is drawn with `embedded-graphics` into a full-screen [`Canvas`] in RAM, then only
+//! the regions that changed are copied to the panel. The viewfinder region is never
+//! drawn by the UI; the camera loop owns it.
+
+use core::convert::Infallible;
+
+use embedded_graphics::mono_font::ascii::{FONT_6X10, FONT_7X13_BOLD};
+use embedded_graphics::mono_font::MonoTextStyle;
+use embedded_graphics::pixelcolor::raw::RawU16;
+use embedded_graphics::pixelcolor::Rgb565 as EgRgb565;
+use embedded_graphics::prelude::*;
+use embedded_graphics::primitives::{PrimitiveStyle, PrimitiveStyleBuilder, Rectangle, RoundedRectangle};
+use embedded_graphics::text::{Alignment, Text};
+use esp_idf_svc::sys::EspError;
+
+use crate::display::{Display, Rgb565};
+
+/// A screen-space rectangle in display pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rect {
+    pub x: u16,
+    pub y: u16,
+    pub w: u16,
+    pub h: u16,
+}
+
+pub const SCREEN: Rect = Rect { x: 0, y: 0, w: 480, h: 320 };
+const SIDEBAR_W: u16 = 64;
+const BOTTOM_H: u16 = 64;
+
+/// Left column, full height: menu icons.
+pub const SIDEBAR: Rect = Rect { x: 0, y: 0, w: SIDEBAR_W, h: SCREEN.h };
+/// Bottom strip right of the sidebar: image adjustments.
+pub const BOTTOM_BAR: Rect = Rect { x: SIDEBAR_W, y: SCREEN.h - BOTTOM_H, w: SCREEN.w - SIDEBAR_W, h: BOTTOM_H };
+/// Live camera view, top right.
+pub const VIEWFINDER: Rect = Rect { x: SIDEBAR_W, y: 0, w: SCREEN.w - SIDEBAR_W, h: SCREEN.h - BOTTOM_H };
+
+const BG: EgRgb565 = EgRgb565::new(3, 6, 3); // near-black
+const PANEL: EgRgb565 = EgRgb565::new(5, 11, 5); // dark grey
+const OUTLINE: EgRgb565 = EgRgb565::new(14, 28, 14); // mid grey
+const TEXT: EgRgb565 = EgRgb565::WHITE;
+const ACCENT: EgRgb565 = EgRgb565::new(28, 20, 4); // amber
+
+/// A full-screen RGB565 image in RAM that `embedded-graphics` can draw into.
+pub struct Canvas {
+    pixels: Vec<Rgb565>,
+}
+
+impl Canvas {
+    pub fn new() -> Self {
+        Self { pixels: vec![Rgb565::BLACK; usize::from(SCREEN.w) * usize::from(SCREEN.h)] }
+    }
+
+    /// Copies `rect` of the canvas to the same place on the display.
+    pub fn flush(&self, display: &mut Display, rect: Rect) -> Result<(), EspError> {
+        let stride = usize::from(SCREEN.w);
+        let (x, w) = (usize::from(rect.x), usize::from(rect.w));
+        display.draw_with(rect.x, rect.y, rect.w, rect.h, |first_row, band| {
+            for (i, dst_row) in band.chunks_exact_mut(w).enumerate() {
+                let y = usize::from(rect.y + first_row) + i;
+                dst_row.copy_from_slice(&self.pixels[y * stride + x..][..w]);
+            }
+        })
+    }
+}
+
+impl OriginDimensions for Canvas {
+    fn size(&self) -> Size {
+        Size::new(SCREEN.w.into(), SCREEN.h.into())
+    }
+}
+
+impl DrawTarget for Canvas {
+    type Color = EgRgb565;
+    type Error = Infallible;
+
+    fn draw_iter<I>(&mut self, pixels: I) -> Result<(), Infallible>
+    where
+        I: IntoIterator<Item = Pixel<EgRgb565>>,
+    {
+        let (w, h) = (i32::from(SCREEN.w), i32::from(SCREEN.h));
+        for Pixel(p, color) in pixels {
+            if (0..w).contains(&p.x) && (0..h).contains(&p.y) {
+                self.pixels[(p.y * w + p.x) as usize] = Rgb565::from_rgb565(RawU16::from(color).into_inner());
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Placeholder menu entries for the sidebar.
+const MENU: [&str; 4] = ["PRO", "FX", "IMG", "SET"];
+
+/// Placeholder adjustments for the bottom bar: label and value in -100..=100.
+const ADJUSTMENTS: [(&str, i8); 3] = [("BRI", 0), ("CON", 20), ("SAT", -35)];
+
+/// Draws the sidebar and bottom bar into `canvas` (not the viewfinder region).
+pub fn draw_chrome(canvas: &mut Canvas) {
+    let _ = canvas.clear(BG);
+    draw_sidebar(canvas);
+    draw_bottom_bar(canvas);
+}
+
+fn draw_sidebar(canvas: &mut Canvas) {
+    let _ = to_eg(SIDEBAR).into_styled(PrimitiveStyle::with_fill(PANEL)).draw(canvas);
+    let label = MonoTextStyle::new(&FONT_7X13_BOLD, TEXT);
+    let button = PrimitiveStyleBuilder::new().stroke_color(OUTLINE).stroke_width(2).build();
+    let pitch = i32::from(SIDEBAR.h) / MENU.len() as i32;
+    for (i, name) in MENU.iter().enumerate() {
+        let center = Point::new(i32::from(SIDEBAR.w) / 2, pitch * i as i32 + pitch / 2);
+        let _ = RoundedRectangle::with_equal_corners(
+            Rectangle::with_center(center, Size::new(48, 48)),
+            Size::new(8, 8),
+        )
+        .into_styled(button)
+        .draw(canvas);
+        let _ = Text::with_alignment(name, center + Point::new(0, 4), label, Alignment::Center).draw(canvas);
+    }
+}
+
+fn draw_bottom_bar(canvas: &mut Canvas) {
+    let _ = to_eg(BOTTOM_BAR).into_styled(PrimitiveStyle::with_fill(PANEL)).draw(canvas);
+    let label = MonoTextStyle::new(&FONT_6X10, TEXT);
+    let track = PrimitiveStyle::with_fill(OUTLINE);
+    let fill = PrimitiveStyle::with_fill(ACCENT);
+
+    let slot_w = i32::from(BOTTOM_BAR.w) / ADJUSTMENTS.len() as i32;
+    let top = i32::from(BOTTOM_BAR.y);
+    for (i, (name, value)) in ADJUSTMENTS.iter().enumerate() {
+        let left = i32::from(BOTTOM_BAR.x) + slot_w * i as i32 + 12;
+        let width = (slot_w - 24) as u32;
+        let _ = Text::new(&format!("{name} {value:+}"), Point::new(left, top + 22), label).draw(canvas);
+        // Track, then the filled part from the centre (0) to the value.
+        let track_rect = Rectangle::new(Point::new(left, top + 36), Size::new(width, 6));
+        let _ = track_rect.into_styled(track).draw(canvas);
+        let mid = left + width as i32 / 2;
+        let end = mid + i32::from(*value) * (width as i32 / 2) / 100;
+        let (a, b) = (mid.min(end), mid.max(end));
+        let _ = Rectangle::new(Point::new(a, top + 36), Size::new((b - a).max(2) as u32, 6))
+            .into_styled(fill)
+            .draw(canvas);
+    }
+}
+
+fn to_eg(r: Rect) -> Rectangle {
+    Rectangle::new(Point::new(r.x.into(), r.y.into()), Size::new(r.w.into(), r.h.into()))
+}
