@@ -26,6 +26,12 @@ pub struct Rect {
     pub h: u16,
 }
 
+impl Rect {
+    pub fn contains(&self, x: u16, y: u16) -> bool {
+        (self.x..self.x + self.w).contains(&x) && (self.y..self.y + self.h).contains(&y)
+    }
+}
+
 pub const SCREEN: Rect = Rect { x: 0, y: 0, w: 480, h: 320 };
 const SIDEBAR_W: u16 = 64;
 const BOTTOM_H: u16 = 64;
@@ -97,16 +103,35 @@ const MENU: [&str; 4] = ["PRO", "FX", "IMG", "SET"];
 const ADJUSTMENTS: [(&str, i8); 3] = [("BRI", 0), ("CON", 20), ("SAT", -35)];
 
 /// Draws the sidebar and bottom bar into `canvas` (not the viewfinder region).
-pub fn draw_chrome(canvas: &mut Canvas) {
+pub fn draw_chrome(canvas: &mut Canvas, selected: Option<usize>) {
     let _ = canvas.clear(BG);
-    draw_sidebar(canvas);
+    draw_sidebar(canvas, selected);
     draw_bottom_bar(canvas);
 }
 
-fn draw_sidebar(canvas: &mut Canvas) {
+/// Sidebar menu entry under screen point (`x`, `y`), if any.
+pub fn sidebar_hit(x: u16, y: u16) -> Option<usize> {
+    if !SIDEBAR.contains(x, y) {
+        return None;
+    }
+    let pitch = SIDEBAR.h / MENU.len() as u16;
+    Some(usize::from((y - SIDEBAR.y) / pitch).min(MENU.len() - 1))
+}
+
+pub fn menu_name(index: usize) -> &'static str {
+    MENU[index]
+}
+
+/// Redraws the sidebar with `selected` highlighted.
+pub fn draw_sidebar(canvas: &mut Canvas, selected: Option<usize>) {
     let _ = to_eg(SIDEBAR).into_styled(PrimitiveStyle::with_fill(PANEL)).draw(canvas);
     let label = MonoTextStyle::new(&FONT_7X13_BOLD, TEXT);
     let button = PrimitiveStyleBuilder::new().stroke_color(OUTLINE).stroke_width(2).build();
+    let selected_button = PrimitiveStyleBuilder::new()
+        .stroke_color(ACCENT)
+        .stroke_width(3)
+        .fill_color(EgRgb565::new(10, 8, 2))
+        .build();
     let pitch = i32::from(SIDEBAR.h) / MENU.len() as i32;
     for (i, name) in MENU.iter().enumerate() {
         let center = Point::new(i32::from(SIDEBAR.w) / 2, pitch * i as i32 + pitch / 2);
@@ -114,7 +139,7 @@ fn draw_sidebar(canvas: &mut Canvas) {
             Rectangle::with_center(center, Size::new(48, 48)),
             Size::new(8, 8),
         )
-        .into_styled(button)
+        .into_styled(if selected == Some(i) { selected_button } else { button })
         .draw(canvas);
         let _ = Text::with_alignment(name, center + Point::new(0, 4), label, Alignment::Center).draw(canvas);
     }

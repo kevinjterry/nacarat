@@ -2,7 +2,9 @@ mod camera;
 // Parts of the display API (draw, other orientations) have no callers yet.
 #[allow(dead_code)]
 mod display;
+mod i2c;
 mod scaler;
+mod touch;
 mod ui;
 
 use std::error::Error;
@@ -13,6 +15,8 @@ use esp_idf_svc::sys::EspError;
 
 use camera::Camera;
 use display::{Display, DisplayPins, Orientation, Rgb565};
+use i2c::I2cBus;
+use touch::Touch;
 use scaler::{FrameBuffer, Rotation, Scaler, Transform};
 use ui::{Canvas, VIEWFINDER};
 
@@ -58,13 +62,16 @@ fn main() -> Result<(), Box<dyn Error>> {
     draw_color_bars(&mut display)?;
     display.set_brightness(100)?;
 
-    // Camera sensor control (SCCB/I2C) is on GPIO8 (SCL) / GPIO7 (SDA).
-    let mut camera = Camera::new(p.i2c0, p.pins.gpio8, p.pins.gpio7)?;
+    // Shared I2C bus (SDA GPIO7, SCL GPIO8): camera SCCB + touch controller.
+    let i2c = I2cBus::new(p.i2c0, p.pins.gpio7, p.pins.gpio8)?;
+    let mut touch = Touch::new(&i2c, p.pins.gpio29)?;
+    let mut camera = Camera::new(&i2c)?;
     log::info!("Camera streaming: {}x{} RGB565", camera.width(), camera.height());
 
     // Static controls around the viewfinder; drawn once for now.
     let mut canvas = Canvas::new();
-    ui::draw_chrome(&mut canvas);
+    let mut selected = None;
+    ui::draw_chrome(&mut canvas, selected);
     canvas.flush(&mut display, ui::SCREEN)?;
 
     let mut scaler = Scaler::new()?;
@@ -72,7 +79,24 @@ fn main() -> Result<(), Box<dyn Error>> {
     let vf = VIEWFINDER;
 
     let mut stats = Stats::default();
+    let mut was_touching = false;
     loop {
+        // Act on new presses only (not while a finger is held down).
+        let point = touch.read().unwrap_or_else(|e| {
+            log::warn!("touch read failed: {e}");
+            None
+        });
+        if let (Some(pt), false) = (point, was_touching) {
+            let hit = ui::sidebar_hit(pt.x, pt.y);
+            log::info!("tap at ({}, {}) -> {:?}", pt.x, pt.y, hit.map(ui::menu_name));
+            if hit.is_some() && hit != selected {
+                selected = hit;
+                ui::draw_sidebar(&mut canvas, selected);
+                canvas.flush(&mut display, ui::SIDEBAR)?;
+            }
+        }
+        was_touching = point.is_some();
+
         let t0 = Instant::now();
         let frame = camera.capture()?;
         let t1 = Instant::now();

@@ -10,9 +10,9 @@ use core::marker::PhantomData;
 use core::mem::size_of;
 use std::io;
 
-use esp_idf_svc::hal::gpio::{InputPin, OutputPin};
-use esp_idf_svc::hal::i2c::I2c;
 use esp_idf_svc::sys::{self, esp, EspError};
+
+use crate::i2c::I2cBus;
 
 /// Number of driver-side frame buffers (one being filled, one being processed, one spare).
 const BUFFER_COUNT: u32 = 3;
@@ -88,21 +88,12 @@ pub struct Camera<'d> {
 unsafe impl Send for Camera<'_> {}
 
 impl<'d> Camera<'d> {
-    /// Brings up the sensor (SCCB on `i2c`/`scl`/`sda`), MIPI-CSI and ISP, then starts
+    /// Brings up the sensor (SCCB on the shared `bus`), MIPI-CSI and ISP, then starts
     /// streaming at the sensor's default resolution (see `sdkconfig.defaults`).
-    pub fn new<I2C: I2c + 'd>(
-        _i2c: I2C,
-        scl: impl OutputPin + InputPin + 'd,
-        sda: impl OutputPin + InputPin + 'd,
-    ) -> Result<Self, CameraError> {
+    pub fn new(bus: &'d I2cBus<'_>) -> Result<Self, CameraError> {
         let mut csi: sys::esp_video_init_csi_config_t = Default::default();
-        csi.sccb_config.init_sccb = true;
-        csi.sccb_config.__bindgen_anon_1.i2c_config =
-            sys::esp_video_init_sccb_config__bindgen_ty_1__bindgen_ty_1 {
-                port: I2C::port() as u8,
-                scl_pin: scl.pin().into(),
-                sda_pin: sda.pin().into(),
-            };
+        csi.sccb_config.init_sccb = false; // use our bus rather than creating one
+        csi.sccb_config.__bindgen_anon_1.i2c_handle = bus.handle();
         csi.sccb_config.freq = SCCB_FREQ_HZ;
         csi.reset_pin = -1; // no reset/power-down lines on this board
         csi.pwdn_pin = -1;
