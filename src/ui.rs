@@ -11,7 +11,7 @@ use embedded_graphics::mono_font::MonoTextStyle;
 use embedded_graphics::pixelcolor::raw::RawU16;
 use embedded_graphics::pixelcolor::Rgb565 as EgRgb565;
 use embedded_graphics::prelude::*;
-use embedded_graphics::primitives::{PrimitiveStyle, PrimitiveStyleBuilder, Rectangle, RoundedRectangle};
+use embedded_graphics::primitives::{Circle, PrimitiveStyle, PrimitiveStyleBuilder, Rectangle, RoundedRectangle};
 use embedded_graphics::text::{Alignment, Text};
 use esp_idf_svc::sys::EspError;
 
@@ -51,24 +51,42 @@ const OUTLINE: EgRgb565 = EgRgb565::new(14, 28, 14); // mid grey
 const TEXT: EgRgb565 = EgRgb565::WHITE;
 const ACCENT: EgRgb565 = EgRgb565::new(28, 20, 4); // amber
 
-/// A full-screen RGB565 image in RAM that `embedded-graphics` can draw into.
+/// An RGB565 image in RAM that `embedded-graphics` can draw into. The full-screen
+/// one holds the UI; small ones serve as sprites (e.g. the logo).
 pub struct Canvas {
+    width: u16,
+    height: u16,
     pixels: Vec<Rgb565>,
 }
 
 impl Canvas {
+    /// A full-screen canvas.
     pub fn new() -> Self {
-        Self { pixels: vec![Rgb565::BLACK; usize::from(SCREEN.w) * usize::from(SCREEN.h)] }
+        Self::with_size(SCREEN.w, SCREEN.h)
+    }
+
+    pub fn with_size(width: u16, height: u16) -> Self {
+        Self { width, height, pixels: vec![Rgb565::BLACK; usize::from(width) * usize::from(height)] }
     }
 
     /// Copies `rect` of the canvas to the same place on the display.
     pub fn flush(&self, display: &mut Display, rect: Rect) -> Result<(), EspError> {
-        let stride = usize::from(SCREEN.w);
-        let (x, w) = (usize::from(rect.x), usize::from(rect.w));
-        display.draw_with(rect.x, rect.y, rect.w, rect.h, |first_row, band| {
+        self.blit(display, rect, rect.x, rect.y)
+    }
+
+    /// Copies the whole canvas to the display with its top-left at (`x`, `y`).
+    pub fn draw_at(&self, display: &mut Display, x: u16, y: u16) -> Result<(), EspError> {
+        self.blit(display, Rect { x: 0, y: 0, w: self.width, h: self.height }, x, y)
+    }
+
+    /// Copies `src` (canvas coordinates) to the display at (`x`, `y`).
+    fn blit(&self, display: &mut Display, src: Rect, x: u16, y: u16) -> Result<(), EspError> {
+        let stride = usize::from(self.width);
+        let (sx, w) = (usize::from(src.x), usize::from(src.w));
+        display.draw_with(x, y, src.w, src.h, |first_row, band| {
             for (i, dst_row) in band.chunks_exact_mut(w).enumerate() {
-                let y = usize::from(rect.y + first_row) + i;
-                dst_row.copy_from_slice(&self.pixels[y * stride + x..][..w]);
+                let sy = usize::from(src.y + first_row) + i;
+                dst_row.copy_from_slice(&self.pixels[sy * stride + sx..][..w]);
             }
         })
     }
@@ -76,7 +94,7 @@ impl Canvas {
 
 impl OriginDimensions for Canvas {
     fn size(&self) -> Size {
-        Size::new(SCREEN.w.into(), SCREEN.h.into())
+        Size::new(self.width.into(), self.height.into())
     }
 }
 
@@ -88,7 +106,7 @@ impl DrawTarget for Canvas {
     where
         I: IntoIterator<Item = Pixel<EgRgb565>>,
     {
-        let (w, h) = (i32::from(SCREEN.w), i32::from(SCREEN.h));
+        let (w, h) = (i32::from(self.width), i32::from(self.height));
         for Pixel(p, color) in pixels {
             if (0..w).contains(&p.x) && (0..h).contains(&p.y) {
                 self.pixels[(p.y * w + p.x) as usize] = Rgb565::from_rgb565(RawU16::from(color).into_inner());
@@ -96,6 +114,23 @@ impl DrawTarget for Canvas {
         }
         Ok(())
     }
+}
+
+/// Logo sprite size (square).
+pub const LOGO_SIZE: u16 = 44;
+/// Nacarat: the bright orange-red the project is named after.
+const NACARAT: EgRgb565 = EgRgb565::new(31, 27, 10); // ~ #FF6C52
+
+/// Placeholder logo: an aperture-like ring with a centre dot, on black. Drawn once
+/// into a sprite; swap this function's body for the real logo later.
+pub fn logo() -> Canvas {
+    let mut sprite = Canvas::with_size(LOGO_SIZE, LOGO_SIZE);
+    let centre = Point::new(i32::from(LOGO_SIZE) / 2, i32::from(LOGO_SIZE) / 2);
+    let _ = Circle::with_center(centre, u32::from(LOGO_SIZE) - 4)
+        .into_styled(PrimitiveStyle::with_stroke(NACARAT, 4))
+        .draw(&mut sprite);
+    let _ = Circle::with_center(centre, 12).into_styled(PrimitiveStyle::with_fill(NACARAT)).draw(&mut sprite);
+    sprite
 }
 
 /// Placeholder menu entries for the sidebar.
@@ -109,7 +144,7 @@ const PROFILE_NAME_W: i32 = 100;
 pub fn draw_chrome(canvas: &mut Canvas, selected: Option<usize>, profile: &Profile, group: &[Param]) {
     let _ = canvas.clear(BG);
     draw_sidebar(canvas, selected);
-    draw_bottom_bar(canvas, profile, group, None);
+    draw_bottom_bar(canvas, profile, group, None, None);
 }
 
 /// Sidebar menu entry under screen point (`x`, `y`), if any.
@@ -150,7 +185,16 @@ pub fn draw_sidebar(canvas: &mut Canvas, selected: Option<usize>) {
 
 /// Redraws the bottom bar: active profile name, then a slider per setting in `group`.
 /// `active` highlights the slider being dragged.
-pub fn draw_bottom_bar(canvas: &mut Canvas, profile: &Profile, group: &[Param], active: Option<usize>) {
+///
+/// `status`, if given, temporarily replaces the profile name/size lines (e.g. the name
+/// of a just-saved photo).
+pub fn draw_bottom_bar(
+    canvas: &mut Canvas,
+    profile: &Profile,
+    group: &[Param],
+    active: Option<usize>,
+    status: Option<&[String; 2]>,
+) {
     let _ = to_eg(BOTTOM_BAR).into_styled(PrimitiveStyle::with_fill(PANEL)).draw(canvas);
     let label = MonoTextStyle::new(&FONT_6X10, TEXT);
     let dimmed = MonoTextStyle::new(&FONT_6X10, OUTLINE);
@@ -158,9 +202,13 @@ pub fn draw_bottom_bar(canvas: &mut Canvas, profile: &Profile, group: &[Param], 
     let top = i32::from(BOTTOM_BAR.y);
 
     let name_left = i32::from(BOTTOM_BAR.x) + 10;
-    let _ = Text::new(&profile.name, Point::new(name_left, top + 26), title).draw(canvas);
     let size = format!("{}x{}", profile.output.width, profile.output.height);
-    let _ = Text::new(&size, Point::new(name_left, top + 42), label).draw(canvas);
+    let (line1, line2) = match status {
+        Some([a, b]) => (a.as_str(), b.as_str()),
+        None => (profile.name.as_str(), size.as_str()),
+    };
+    let _ = Text::new(line1, Point::new(name_left, top + 26), title).draw(canvas);
+    let _ = Text::new(line2, Point::new(name_left, top + 42), label).draw(canvas);
 
     for (i, param) in group.iter().enumerate().take(SLIDER_SLOTS) {
         let track = slider_track(i);
@@ -170,7 +218,7 @@ pub fn draw_bottom_bar(canvas: &mut Canvas, profile: &Profile, group: &[Param], 
             continue;
         };
         let style = if active == Some(i) { title } else { label };
-        let _ = Text::new(&format!("{} {value}", param.label), Point::new(track.x, top + 22), style).draw(canvas);
+        let _ = Text::new(&format!("{} {}", param.label, param.display(value)), Point::new(track.x, top + 22), style).draw(canvas);
         let _ = track.into_styled(PrimitiveStyle::with_fill(OUTLINE)).draw(canvas);
         // Fill from the neutral point (0, or the minimum for all-positive ranges) to the value.
         let x_at = |v: i32| track.x + (param.fraction(v) * track.w as f32) as i32;

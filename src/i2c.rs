@@ -87,6 +87,15 @@ impl I2cDevice<'_> {
     }
 }
 
+impl I2cDevice<'_> {
+    /// Writes one byte to register `reg`.
+    pub fn write_reg(&mut self, reg: u8, value: u8) -> Result<(), EspError> {
+        let buf = [reg, value];
+        // SAFETY: buffer valid for the duration of this blocking call.
+        esp!(unsafe { sys::i2c_master_transmit(self.handle, buf.as_ptr(), buf.len(), TIMEOUT_MS) })
+    }
+}
+
 impl Drop for I2cDevice<'_> {
     fn drop(&mut self) {
         // SAFETY: handle owned by us.

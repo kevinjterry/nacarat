@@ -1,4 +1,5 @@
-//! Desktop preview: runs every preset profile on a photo and writes one PNG each.
+//! Desktop preview: runs every preset profile on a photo and writes one PNG each, plus
+//! `gallery.png`: a contact sheet of every dither method (rows) x palette (columns).
 //!
 //! cargo run -p nacarat-pipeline --example process --target aarch64-apple-darwin -- photo.jpg out/
 //!
@@ -9,7 +10,7 @@ use std::path::PathBuf;
 
 use image::imageops::FilterType;
 use image::{RgbImage, imageops};
-use nacarat_pipeline::{Image, Pipeline, Profile};
+use nacarat_pipeline::{ColorAdjust, Dither, Image, OutputSize, Palette, Pipeline, Profile, Quantize};
 
 /// Each output pixel becomes a ZOOM x ZOOM block so dither patterns stay visible.
 const ZOOM: u32 = 3;
@@ -37,6 +38,42 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         zoomed.save(&path)?;
         println!("{:<12} {w}x{h} -> {}", profile.name, path.display());
     }
+
+    write_gallery(&photo, &out_dir.join("gallery.png"))?;
+    Ok(())
+}
+
+/// Tile size (output pixels) for the gallery; each tile is drawn at 2x.
+const TILE: (u32, u32) = (160, 120);
+
+fn write_gallery(photo: &RgbImage, path: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
+    let methods: Vec<Dither> = Dither::ALL.into_iter().filter(|d| *d != Dither::Off).collect();
+    let palettes = Palette::builtins();
+    let (tw, th) = (TILE.0 * 2, TILE.1 * 2);
+    let mut sheet = RgbImage::new(tw * palettes.len() as u32, th * methods.len() as u32);
+    let source = cover(photo, TILE.0, TILE.1);
+
+    for (row, method) in methods.iter().enumerate() {
+        for (col, palette) in palettes.iter().enumerate() {
+            let profile = Profile {
+                name: String::new(),
+                output: OutputSize { width: TILE.0, height: TILE.1 },
+                color: ColorAdjust { contrast: 15, ..Default::default() },
+                quantize: Quantize { method: *method, palette: palette.clone(), amount: 80 },
+            };
+            let mut img = Image::from_pixels(TILE.0, TILE.1, source.pixels().map(|p| p.0).collect());
+            Pipeline::new(profile).process(&mut img);
+            let flat: Vec<u8> = img.pixels().iter().flatten().copied().collect();
+            let tile = RgbImage::from_raw(TILE.0, TILE.1, flat).expect("size matches");
+            let tile = imageops::resize(&tile, tw, th, FilterType::Nearest);
+            imageops::replace(&mut sheet, &tile, i64::from(col as u32 * tw), i64::from(row as u32 * th));
+        }
+    }
+    sheet.save(path)?;
+    let names = |v: Vec<String>| v.join(", ");
+    println!("gallery      -> {}", path.display());
+    println!("  rows:    {}", names(methods.iter().map(|m| m.label().to_string()).collect()));
+    println!("  columns: {}", names(palettes.iter().map(|p| p.name.clone()).collect()));
     Ok(())
 }
 

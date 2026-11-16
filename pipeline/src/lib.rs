@@ -21,7 +21,7 @@ mod quantize;
 
 pub use image::{rgb565_to_rgb888, rgb888_to_rgb565, Image, Rgb};
 pub use params::Param;
-pub use profile::{Bayer, ColorAdjust, OutputSize, Palette, Profile, Quantize};
+pub use profile::{Bayer, ColorAdjust, Dither, Kernel, OutputSize, Palette, Profile, Quantize};
 
 use color::ColorStage;
 use quantize::QuantizeStage;

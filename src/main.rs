@@ -4,6 +4,8 @@ mod camera;
 mod display;
 mod i2c;
 mod scaler;
+mod shutter;
+mod storage;
 mod touch;
 mod ui;
 mod viewfinder;
@@ -16,10 +18,12 @@ use esp_idf_svc::sys::EspError;
 
 use camera::Camera;
 use display::{Display, DisplayPins, Orientation, Rgb565};
-use nacarat_pipeline::{params, Param, Pipeline, Profile};
+use nacarat_pipeline::{params, Image, Param, Pipeline, Profile};
 use i2c::I2cBus;
 use touch::Touch;
-use scaler::{Rotation, Scaler, Transform};
+use scaler::{FrameBuffer, Rotation, Scaler, Transform};
+use shutter::Shutter;
+use storage::Storage;
 use ui::Canvas;
 use viewfinder::Viewfinder;
 
@@ -35,6 +39,26 @@ const VIEW_TRANSFORM: Transform = Transform {
 const MENU_PROFILE: usize = 0;
 const MENU_EFFECT: usize = 1;
 const MENU_IMAGE: usize = 2;
+const MENU_SETTINGS: usize = 3;
+/// How long a just-taken photo stays on screen in `Feedback::Review`.
+const REVIEW_TIME: Duration = Duration::from_millis(1000);
+/// How long a status message replaces the profile name in the bottom bar.
+const STATUS_TIME: Duration = Duration::from_millis(1500);
+/// Minimum time the Blink feedback (black + logo) stays up, even if capture is faster.
+const BLINK_MIN: Duration = Duration::from_millis(300);
+/// Amber, matching the UI accent.
+const REVIEW_BORDER: Rgb565 = Rgb565::new(224, 160, 32);
+
+/// What the viewfinder does when a photo is taken. SET switches between them;
+/// Blink is the default.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Feedback {
+    /// Freeze the saved photo on screen briefly, framed in amber.
+    Review,
+    /// Black out the viewfinder (with the logo in the centre) while capturing.
+    Blink,
+}
+
 /// A press shorter than this counts as a tap (not a drag).
 const TAP_MAX: Duration = Duration::from_millis(250);
 /// Two taps on the same slider within this window reset it to its default.
@@ -76,7 +100,12 @@ fn main() -> Result<(), Box<dyn Error>> {
     // Shared I2C bus (SDA GPIO7, SCL GPIO8): camera SCCB + touch controller.
     let i2c = I2cBus::new(p.i2c0, p.pins.gpio7, p.pins.gpio8)?;
     let mut touch = Touch::new(&i2c, p.pins.gpio29)?;
+    let mut shutter = Shutter::new(&i2c, p.pins.gpio35)?;
     let mut camera = Camera::new(&i2c)?;
+    // Photos need a card; the viewfinder works without one.
+    let mut storage = Storage::mount()
+        .inspect_err(|e| log::warn!("microSD not mounted ({e}); photos can't be saved"))
+        .ok();
     log::info!("Camera streaming: {}x{} RGB565", camera.width(), camera.height());
 
     // Working copies of the presets; slider edits persist while cycling profiles.
@@ -94,6 +123,10 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     let mut scaler = Scaler::new()?;
     let mut stats = Stats::default();
+    let mut feedback = Feedback::Blink;
+    let logo = ui::logo();
+    let mut review_until: Option<Instant> = None;
+    let mut status: Option<([String; 2], Instant)> = None;
     let mut was_touching = false;
     let mut dragging: Option<usize> = None;
     let mut press_start = Instant::now();
@@ -122,6 +155,14 @@ fn main() -> Result<(), Box<dyn Error>> {
                             selected = Some(hit);
                             ui::draw_sidebar(&mut canvas, selected);
                             canvas.flush(&mut display, ui::SIDEBAR)?;
+                        }
+                        MENU_SETTINGS => {
+                            feedback = match feedback {
+                                Feedback::Review => Feedback::Blink,
+                                Feedback::Blink => Feedback::Review,
+                            };
+                            log::info!("shutter feedback: {feedback:?}");
+                            status = Some((["Shutter".into(), format!("{feedback:?}")], Instant::now()));
                         }
                         _ => log::info!("menu: {} (not implemented)", ui::menu_name(hit)),
                     }
@@ -161,9 +202,55 @@ fn main() -> Result<(), Box<dyn Error>> {
             (None, false) => {}
         }
         was_touching = point.is_some();
+        if status.as_ref().is_some_and(|(_, since)| since.elapsed() >= STATUS_TIME) {
+            status = None;
+            redraw_bar = true;
+        }
         if redraw_bar {
-            ui::draw_bottom_bar(&mut canvas, pipeline.profile(), group, dragging);
+            ui::draw_bottom_bar(&mut canvas, pipeline.profile(), group, dragging, status.as_ref().map(|(s, _)| s));
             canvas.flush(&mut display, ui::BOTTOM_BAR)?;
+        }
+
+        if let Some(button) = shutter.poll() {
+            if feedback == Feedback::Blink {
+                viewfinder.fill(&mut display, Rgb565::BLACK)?;
+                viewfinder.draw_centred(&mut display, &logo)?;
+            }
+            let start = Instant::now();
+            let label = match button {
+                shutter::Button::Boot => "BOOT",
+                shutter::Button::Power => "PWR",
+            };
+            match take_photo(&mut camera, &mut scaler, &pipeline, storage.as_mut()) {
+                Ok((path, photo)) => {
+                    log::info!("{label}: saved {} in {} ms", path.display(), start.elapsed().as_millis());
+                    let name = path.file_stem().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+                    status = Some(([name, label.into()], Instant::now()));
+                    if feedback == Feedback::Review {
+                        viewfinder.show_still(&photo, &mut display, REVIEW_BORDER)?;
+                        review_until = Some(Instant::now() + REVIEW_TIME);
+                    }
+                }
+                Err(e) => {
+                    log::error!("{label}: photo failed: {e}");
+                    status = Some((["Not saved".into(), e.to_string()], Instant::now()));
+                }
+            }
+            if feedback == Feedback::Blink {
+                std::thread::sleep(BLINK_MIN.saturating_sub(start.elapsed()));
+            }
+            ui::draw_bottom_bar(&mut canvas, pipeline.profile(), group, dragging, status.as_ref().map(|(s, _)| s));
+            canvas.flush(&mut display, ui::BOTTOM_BAR)?;
+        }
+
+        // While reviewing a photo, keep it on screen (touch and buttons stay live).
+        if let Some(until) = review_until {
+            if Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(20));
+                continue;
+            }
+            review_until = None;
+            canvas.flush(&mut display, ui::VIEWFINDER)?; // remove the border
         }
 
         let t0 = Instant::now();
@@ -177,6 +264,26 @@ fn main() -> Result<(), Box<dyn Error>> {
         viewfinder.draw(&mut display)?;
         stats.record([t1 - t0, t2 - t1, t3 - t2, t3.elapsed()]);
     }
+}
+
+/// Captures a fresh frame, renders it at the profile's full output size and saves it.
+fn take_photo(
+    camera: &mut Camera,
+    scaler: &mut Scaler,
+    pipeline: &Pipeline,
+    storage: Option<&mut Storage>,
+) -> Result<(std::path::PathBuf, Image), Box<dyn Error>> {
+    let storage = storage.ok_or("no microSD card")?;
+    let out = pipeline.profile().output;
+    let mut scaled = FrameBuffer::new(out.width, out.height)?;
+    let frame = camera.capture()?;
+    scaler.cover(frame.bytes(), frame.width(), frame.height(), &mut scaled, VIEW_TRANSFORM)?;
+    drop(frame);
+    let mut image = Image::new(out.width, out.height);
+    image.load_rgb565(&scaled);
+    pipeline.process(&mut image);
+    let path = storage.save_photo(&image, pipeline.profile())?;
+    Ok((path, image))
 }
 
 /// Sets `param` on `profile` and pushes the result to `pipeline`. Returns whether

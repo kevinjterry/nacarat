@@ -36,3 +36,6 @@ CONFIG_ESP_VIDEO_ENABLE_ISP_PIPELINE_CONTROLLER=y
 # driver. IDF aborts at boot if both are linked unless this is set. Safe as long as
 # we never use esp-idf-hal's I2cDriver (legacy) on the same port as the camera.
 CONFIG_I2C_SKIP_LEGACY_CONFLICT_CHECK=y
+
+# microSD: long file names (IMG_0001.png, NACARAT/), allocated on the heap.
+CONFIG_FATFS_LFN_HEAP=y
