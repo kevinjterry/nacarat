@@ -1,18 +1,27 @@
+use std::sync::Arc;
+
 use crate::image::{Image, Rgb};
 use crate::profile::{Bayer, Palette, Quantize};
 
 /// A [`Quantize`] setting prepared for use (threshold tables precomputed).
 pub(crate) enum QuantizeStage {
     None,
-    Nearest { lut: PaletteLut },
-    Ordered { lut: PaletteLut, size: usize, bias: Vec<i16> },
+    Nearest { lut: Arc<PaletteLut> },
+    Ordered { lut: Arc<PaletteLut>, size: usize, bias: Vec<i16> },
 }
 
 impl QuantizeStage {
-    pub fn new(q: &Quantize) -> Self {
+    /// Prepares `q`, reusing `previous`'s palette table if the palette is unchanged
+    /// (building one costs 64 Ki nearest-colour searches; tweaking dither strength
+    /// shouldn't pay that).
+    pub fn new(q: &Quantize, previous: Option<&QuantizeStage>) -> Self {
+        let reuse = |palette: &Palette| match previous {
+            Some(Self::Nearest { lut } | Self::Ordered { lut, .. }) if lut.colors == palette.colors => lut.clone(),
+            _ => Arc::new(PaletteLut::new(palette)),
+        };
         match q {
             Quantize::None => Self::None,
-            Quantize::Nearest { palette } => Self::Nearest { lut: PaletteLut::new(palette) },
+            Quantize::Nearest { palette } => Self::Nearest { lut: reuse(palette) },
             Quantize::Ordered { palette, matrix, spread } => {
                 let size = matrix.size();
                 let n = (size * size) as i32;
@@ -21,7 +30,7 @@ impl QuantizeStage {
                     .into_iter()
                     .map(|m| (((2 * m as i32 + 1 - n) * i32::from(*spread)) / (2 * n)) as i16)
                     .collect();
-                Self::Ordered { lut: PaletteLut::new(palette), size, bias }
+                Self::Ordered { lut: reuse(palette), size, bias }
             }
         }
     }
@@ -124,7 +133,7 @@ mod tests {
             palette: Palette::mono(),
             matrix: Bayer::X4,
             spread: 255,
-        });
+        }, None);
         let mut img = Image::from_pixels(8, 8, vec![[128, 128, 128]; 64]);
         stage.apply(&mut img);
         let white = img.pixels().iter().filter(|p| **p == [255, 255, 255]).count();
@@ -134,9 +143,21 @@ mod tests {
 
     #[test]
     fn nearest_snaps_to_palette() {
-        let stage = QuantizeStage::new(&Quantize::Nearest { palette: Palette::rgb_cube() });
+        let stage = QuantizeStage::new(&Quantize::Nearest { palette: Palette::rgb_cube() }, None);
         let mut img = Image::from_pixels(1, 1, vec![[200, 30, 220]]);
         stage.apply(&mut img);
         assert_eq!(img.pixels()[0], [255, 0, 255]);
+    }
+
+    #[test]
+    fn palette_table_is_reused_when_only_spread_changes() {
+        let q = |spread| Quantize::Ordered { palette: Palette::mono(), matrix: Bayer::X4, spread };
+        let first = QuantizeStage::new(&q(100), None);
+        let second = QuantizeStage::new(&q(50), Some(&first));
+        let lut = |s: &QuantizeStage| match s {
+            QuantizeStage::Ordered { lut, .. } => lut.clone(),
+            _ => unreachable!(),
+        };
+        assert!(Arc::ptr_eq(&lut(&first), &lut(&second)));
     }
 }

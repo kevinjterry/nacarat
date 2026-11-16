@@ -15,7 +15,7 @@ use embedded_graphics::primitives::{PrimitiveStyle, PrimitiveStyleBuilder, Recta
 use embedded_graphics::text::{Alignment, Text};
 use esp_idf_svc::sys::EspError;
 
-use nacarat_pipeline::Profile;
+use nacarat_pipeline::{Param, Profile};
 
 use crate::display::{Display, Rgb565};
 
@@ -106,10 +106,10 @@ const PROFILE_NAME_W: i32 = 100;
 
 /// Draws everything into `canvas`. The viewfinder region is left as background (it
 /// serves as the letterbox around previews smaller than the viewfinder).
-pub fn draw_chrome(canvas: &mut Canvas, selected: Option<usize>, profile: &Profile) {
+pub fn draw_chrome(canvas: &mut Canvas, selected: Option<usize>, profile: &Profile, group: &[Param]) {
     let _ = canvas.clear(BG);
     draw_sidebar(canvas, selected);
-    draw_bottom_bar(canvas, profile);
+    draw_bottom_bar(canvas, profile, group, None);
 }
 
 /// Sidebar menu entry under screen point (`x`, `y`), if any.
@@ -148,13 +148,13 @@ pub fn draw_sidebar(canvas: &mut Canvas, selected: Option<usize>) {
     }
 }
 
-/// Redraws the bottom bar: active profile name and its colour adjustments.
-pub fn draw_bottom_bar(canvas: &mut Canvas, profile: &Profile) {
+/// Redraws the bottom bar: active profile name, then a slider per setting in `group`.
+/// `active` highlights the slider being dragged.
+pub fn draw_bottom_bar(canvas: &mut Canvas, profile: &Profile, group: &[Param], active: Option<usize>) {
     let _ = to_eg(BOTTOM_BAR).into_styled(PrimitiveStyle::with_fill(PANEL)).draw(canvas);
     let label = MonoTextStyle::new(&FONT_6X10, TEXT);
+    let dimmed = MonoTextStyle::new(&FONT_6X10, OUTLINE);
     let title = MonoTextStyle::new(&FONT_7X13_BOLD, ACCENT);
-    let track = PrimitiveStyle::with_fill(OUTLINE);
-    let fill = PrimitiveStyle::with_fill(ACCENT);
     let top = i32::from(BOTTOM_BAR.y);
 
     let name_left = i32::from(BOTTOM_BAR.x) + 10;
@@ -162,23 +162,69 @@ pub fn draw_bottom_bar(canvas: &mut Canvas, profile: &Profile) {
     let size = format!("{}x{}", profile.output.width, profile.output.height);
     let _ = Text::new(&size, Point::new(name_left, top + 42), label).draw(canvas);
 
-    let c = profile.color;
-    let adjustments = [("BRI", c.brightness), ("CON", c.contrast), ("SAT", c.saturation)];
-    let slot_w = (i32::from(BOTTOM_BAR.w) - PROFILE_NAME_W) / adjustments.len() as i32;
-    for (i, (name, value)) in adjustments.iter().enumerate() {
-        let left = i32::from(BOTTOM_BAR.x) + PROFILE_NAME_W + slot_w * i as i32 + 8;
-        let width = (slot_w - 16) as u32;
-        let _ = Text::new(&format!("{name} {value:+}"), Point::new(left, top + 22), label).draw(canvas);
-        // Track, then the filled part from the centre (0) to the value.
-        let track_rect = Rectangle::new(Point::new(left, top + 36), Size::new(width, 6));
-        let _ = track_rect.into_styled(track).draw(canvas);
-        let mid = left + width as i32 / 2;
-        let end = mid + i32::from(*value) * (width as i32 / 2) / 100;
-        let (a, b) = (mid.min(end), mid.max(end));
-        let _ = Rectangle::new(Point::new(a, top + 36), Size::new((b - a).max(2) as u32, 6))
-            .into_styled(fill)
-            .draw(canvas);
+    for (i, param) in group.iter().enumerate().take(SLIDER_SLOTS) {
+        let track = slider_track(i);
+        let Some(value) = param.get(profile) else {
+            // Not applicable to this profile (e.g. dither strength on a full-colour profile).
+            let _ = Text::new(&format!("{} n/a", param.label), Point::new(track.x, top + 22), dimmed).draw(canvas);
+            continue;
+        };
+        let style = if active == Some(i) { title } else { label };
+        let _ = Text::new(&format!("{} {value}", param.label), Point::new(track.x, top + 22), style).draw(canvas);
+        let _ = track.into_styled(PrimitiveStyle::with_fill(OUTLINE)).draw(canvas);
+        // Fill from the neutral point (0, or the minimum for all-positive ranges) to the value.
+        let x_at = |v: i32| track.x + (param.fraction(v) * track.w as f32) as i32;
+        let (a, b) = (x_at(0.max(param.min)), x_at(value));
+        let fill = Rectangle::new(Point::new(a.min(b), track.y), Size::new((a - b).unsigned_abs().max(2), track.h));
+        let _ = fill.into_styled(PrimitiveStyle::with_fill(ACCENT)).draw(canvas);
+        if active == Some(i) {
+            let knob = Rectangle::with_center(Point::new(b, track.y + 3), Size::new(6, 16));
+            let _ = knob.into_styled(PrimitiveStyle::with_fill(TEXT)).draw(canvas);
+        }
     }
+}
+
+/// Number of sliders that fit in the bottom bar.
+pub const SLIDER_SLOTS: usize = 3;
+
+/// The visible track of slider slot `i`.
+fn slider_track(i: usize) -> SliderTrack {
+    let slot_w = (i32::from(BOTTOM_BAR.w) - PROFILE_NAME_W) / SLIDER_SLOTS as i32;
+    let x = i32::from(BOTTOM_BAR.x) + PROFILE_NAME_W + slot_w * i as i32 + 8;
+    SliderTrack { x, y: i32::from(BOTTOM_BAR.y) + 36, w: (slot_w - 16) as u32, h: 6 }
+}
+
+#[derive(Clone, Copy)]
+struct SliderTrack {
+    x: i32,
+    y: i32,
+    w: u32,
+    h: u32,
+}
+
+impl SliderTrack {
+    fn into_styled(self, style: PrimitiveStyle<EgRgb565>) -> impl Drawable<Color = EgRgb565> {
+        Rectangle::new(Point::new(self.x, self.y), Size::new(self.w, self.h)).into_styled(style)
+    }
+}
+
+/// Slider slot under a touch at (`x`, `y`), if any. The whole slot column of the
+/// bottom bar (label and track) counts, so it's easy to grab.
+pub fn slider_hit(x: u16, y: u16, group_len: usize) -> Option<usize> {
+    if !BOTTOM_BAR.contains(x, y) {
+        return None;
+    }
+    (0..group_len.min(SLIDER_SLOTS)).find(|&i| {
+        let t = slider_track(i);
+        (t.x - 8..t.x + t.w as i32 + 8).contains(&i32::from(x))
+    })
+}
+
+/// Position of screen `x` along slider `i`'s track, 0.0..=1.0 (clamped, so dragging
+/// past either end pins the value).
+pub fn slider_fraction(i: usize, x: u16) -> f32 {
+    let t = slider_track(i);
+    ((i32::from(x) - t.x) as f32 / t.w as f32).clamp(0.0, 1.0)
 }
 
 fn to_eg(r: Rect) -> Rectangle {

@@ -16,7 +16,7 @@ use esp_idf_svc::sys::EspError;
 
 use camera::Camera;
 use display::{Display, DisplayPins, Orientation, Rgb565};
-use nacarat_pipeline::{Pipeline, Profile};
+use nacarat_pipeline::{params, Param, Pipeline, Profile};
 use i2c::I2cBus;
 use touch::Touch;
 use scaler::{Rotation, Scaler, Transform};
@@ -31,8 +31,14 @@ const VIEW_TRANSFORM: Transform = Transform {
     rotation: Rotation::Ccw90,
     mirror_x: false,
 };
-/// Sidebar entry that cycles through profiles.
+/// Sidebar entries (see `ui::MENU`).
 const MENU_PROFILE: usize = 0;
+const MENU_EFFECT: usize = 1;
+const MENU_IMAGE: usize = 2;
+/// A press shorter than this counts as a tap (not a drag).
+const TAP_MAX: Duration = Duration::from_millis(250);
+/// Two taps on the same slider within this window reset it to its default.
+const DOUBLE_TAP: Duration = Duration::from_millis(400);
 /// How often to log viewfinder timing.
 const STATS_INTERVAL: Duration = Duration::from_secs(2);
 
@@ -73,47 +79,92 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut camera = Camera::new(&i2c)?;
     log::info!("Camera streaming: {}x{} RGB565", camera.width(), camera.height());
 
-    let presets = Profile::presets();
+    // Working copies of the presets; slider edits persist while cycling profiles.
+    let mut presets = Profile::presets();
     let mut profile_index = 0;
     let mut pipeline = Pipeline::new(presets[profile_index].clone());
     let mut viewfinder = Viewfinder::new(pipeline.profile().output)?;
     log::info!("Profile: {} (preview {})", pipeline.profile().name, viewfinder.describe());
 
     let mut canvas = Canvas::new();
-    let mut selected = None;
-    ui::draw_chrome(&mut canvas, selected, pipeline.profile());
+    let mut selected = Some(MENU_IMAGE);
+    let mut group: &[Param] = params::TONE;
+    ui::draw_chrome(&mut canvas, selected, pipeline.profile(), group);
     canvas.flush(&mut display, ui::SCREEN)?;
 
     let mut scaler = Scaler::new()?;
     let mut stats = Stats::default();
     let mut was_touching = false;
+    let mut dragging: Option<usize> = None;
+    let mut press_start = Instant::now();
+    // Slider and release time of the last short tap, for double-tap detection.
+    let mut last_tap: Option<(usize, Instant)> = None;
     loop {
-        // Act on new presses only (not while a finger is held down).
         let point = touch.read().unwrap_or_else(|e| {
             log::warn!("touch read failed: {e}");
             None
         });
-        if let (Some(pt), false) = (point, was_touching) {
-            match ui::sidebar_hit(pt.x, pt.y) {
-                Some(MENU_PROFILE) => {
-                    profile_index = (profile_index + 1) % presets.len();
-                    pipeline.set_profile(presets[profile_index].clone());
-                    viewfinder = Viewfinder::new(pipeline.profile().output)?;
-                    log::info!("Profile: {} (preview {})", pipeline.profile().name, viewfinder.describe());
-                    ui::draw_bottom_bar(&mut canvas, pipeline.profile());
-                    canvas.flush(&mut display, ui::BOTTOM_BAR)?;
-                    canvas.flush(&mut display, ui::VIEWFINDER)?; // clear the old letterbox
+        let mut redraw_bar = false;
+        match (point, was_touching) {
+            // New press.
+            (Some(pt), false) => {
+                if let Some(hit) = ui::sidebar_hit(pt.x, pt.y) {
+                    match hit {
+                        MENU_PROFILE => {
+                            profile_index = (profile_index + 1) % presets.len();
+                            pipeline.set_profile(presets[profile_index].clone());
+                            viewfinder = Viewfinder::new(pipeline.profile().output)?;
+                            log::info!("Profile: {} (preview {})", pipeline.profile().name, viewfinder.describe());
+                            canvas.flush(&mut display, ui::VIEWFINDER)?; // clear the old letterbox
+                        }
+                        MENU_EFFECT | MENU_IMAGE => {
+                            group = if hit == MENU_EFFECT { params::EFFECT } else { params::TONE };
+                            selected = Some(hit);
+                            ui::draw_sidebar(&mut canvas, selected);
+                            canvas.flush(&mut display, ui::SIDEBAR)?;
+                        }
+                        _ => log::info!("menu: {} (not implemented)", ui::menu_name(hit)),
+                    }
+                    redraw_bar = true;
+                } else if let Some(i) = ui::slider_hit(pt.x, pt.y, group.len()) {
+                    let param = &group[i];
+                    let profile = &mut presets[profile_index];
+                    if param.get(profile).is_some() {
+                        let now = Instant::now();
+                        if last_tap.is_some_and(|(j, t)| j == i && now - t < DOUBLE_TAP) {
+                            edit(profile, &mut pipeline, param, param.default);
+                            last_tap = None;
+                        } else {
+                            dragging = Some(i);
+                            press_start = now;
+                            edit(profile, &mut pipeline, param, param.at_fraction(ui::slider_fraction(i, pt.x)));
+                        }
+                        redraw_bar = true;
+                    }
                 }
-                Some(hit) if Some(hit) != selected => {
-                    log::info!("menu: {}", ui::menu_name(hit));
-                    selected = Some(hit);
-                    ui::draw_sidebar(&mut canvas, selected);
-                    canvas.flush(&mut display, ui::SIDEBAR)?;
-                }
-                _ => {}
             }
+            // Finger held: follow it along the slider being dragged.
+            (Some(pt), true) => {
+                if let Some(i) = dragging {
+                    let param = &group[i];
+                    let value = param.at_fraction(ui::slider_fraction(i, pt.x));
+                    redraw_bar = edit(&mut presets[profile_index], &mut pipeline, param, value);
+                }
+            }
+            // Released. A short press on a slider is a tap (half of a double-tap).
+            (None, true) => {
+                if let Some(i) = dragging.take() {
+                    last_tap = (press_start.elapsed() < TAP_MAX).then(|| (i, Instant::now()));
+                    redraw_bar = true;
+                }
+            }
+            (None, false) => {}
         }
         was_touching = point.is_some();
+        if redraw_bar {
+            ui::draw_bottom_bar(&mut canvas, pipeline.profile(), group, dragging);
+            canvas.flush(&mut display, ui::BOTTOM_BAR)?;
+        }
 
         let t0 = Instant::now();
         let frame = camera.capture()?;
@@ -126,6 +177,16 @@ fn main() -> Result<(), Box<dyn Error>> {
         viewfinder.draw(&mut display)?;
         stats.record([t1 - t0, t2 - t1, t3 - t2, t3.elapsed()]);
     }
+}
+
+/// Sets `param` on `profile` and pushes the result to `pipeline`. Returns whether
+/// anything changed.
+fn edit(profile: &mut Profile, pipeline: &mut Pipeline, param: &Param, value: i32) -> bool {
+    let changed = param.set(profile, value);
+    if changed {
+        pipeline.set_profile(profile.clone());
+    }
+    changed
 }
 
 /// Rolling viewfinder timing, logged every [`STATS_INTERVAL`].

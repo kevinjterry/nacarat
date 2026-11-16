@@ -15,10 +15,12 @@
 
 mod color;
 mod image;
+pub mod params;
 mod profile;
 mod quantize;
 
 pub use image::{rgb565_to_rgb888, rgb888_to_rgb565, Image, Rgb};
+pub use params::Param;
 pub use profile::{Bayer, ColorAdjust, OutputSize, Palette, Profile, Quantize};
 
 use color::ColorStage;
@@ -36,7 +38,7 @@ impl Pipeline {
     pub fn new(profile: Profile) -> Self {
         Self {
             color: ColorStage::new(&profile.color),
-            quantize: QuantizeStage::new(&profile.quantize),
+            quantize: QuantizeStage::new(&profile.quantize, None),
             profile,
         }
     }
@@ -51,7 +53,7 @@ impl Pipeline {
             self.color = ColorStage::new(&profile.color);
         }
         if profile.quantize != self.profile.quantize {
-            self.quantize = QuantizeStage::new(&profile.quantize);
+            self.quantize = QuantizeStage::new(&profile.quantize, Some(&self.quantize));
         }
         self.profile = profile;
     }
