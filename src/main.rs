@@ -6,6 +6,7 @@ mod i2c;
 mod scaler;
 mod touch;
 mod ui;
+mod viewfinder;
 
 use std::error::Error;
 use std::time::{Duration, Instant};
@@ -15,10 +16,12 @@ use esp_idf_svc::sys::EspError;
 
 use camera::Camera;
 use display::{Display, DisplayPins, Orientation, Rgb565};
+use nacarat_pipeline::{Pipeline, Profile};
 use i2c::I2cBus;
 use touch::Touch;
-use scaler::{FrameBuffer, Rotation, Scaler, Transform};
-use ui::{Canvas, VIEWFINDER};
+use scaler::{Rotation, Scaler, Transform};
+use ui::Canvas;
+use viewfinder::Viewfinder;
 
 /// Maps the sensor's image onto the landscape display. The OV5647 is mounted 90° off
 /// from the panel on this board. No mirror: the camera faces away from the viewer
@@ -28,6 +31,8 @@ const VIEW_TRANSFORM: Transform = Transform {
     rotation: Rotation::Ccw90,
     mirror_x: false,
 };
+/// Sidebar entry that cycles through profiles.
+const MENU_PROFILE: usize = 0;
 /// How often to log viewfinder timing.
 const STATS_INTERVAL: Duration = Duration::from_secs(2);
 
@@ -68,16 +73,18 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut camera = Camera::new(&i2c)?;
     log::info!("Camera streaming: {}x{} RGB565", camera.width(), camera.height());
 
-    // Static controls around the viewfinder; drawn once for now.
+    let presets = Profile::presets();
+    let mut profile_index = 0;
+    let mut pipeline = Pipeline::new(presets[profile_index].clone());
+    let mut viewfinder = Viewfinder::new(pipeline.profile().output)?;
+    log::info!("Profile: {} (preview {})", pipeline.profile().name, viewfinder.describe());
+
     let mut canvas = Canvas::new();
     let mut selected = None;
-    ui::draw_chrome(&mut canvas, selected);
+    ui::draw_chrome(&mut canvas, selected, pipeline.profile());
     canvas.flush(&mut display, ui::SCREEN)?;
 
     let mut scaler = Scaler::new()?;
-    let mut view = FrameBuffer::new(VIEWFINDER.w.into(), VIEWFINDER.h.into())?;
-    let vf = VIEWFINDER;
-
     let mut stats = Stats::default();
     let mut was_touching = false;
     loop {
@@ -87,12 +94,23 @@ fn main() -> Result<(), Box<dyn Error>> {
             None
         });
         if let (Some(pt), false) = (point, was_touching) {
-            let hit = ui::sidebar_hit(pt.x, pt.y);
-            log::info!("tap at ({}, {}) -> {:?}", pt.x, pt.y, hit.map(ui::menu_name));
-            if hit.is_some() && hit != selected {
-                selected = hit;
-                ui::draw_sidebar(&mut canvas, selected);
-                canvas.flush(&mut display, ui::SIDEBAR)?;
+            match ui::sidebar_hit(pt.x, pt.y) {
+                Some(MENU_PROFILE) => {
+                    profile_index = (profile_index + 1) % presets.len();
+                    pipeline.set_profile(presets[profile_index].clone());
+                    viewfinder = Viewfinder::new(pipeline.profile().output)?;
+                    log::info!("Profile: {} (preview {})", pipeline.profile().name, viewfinder.describe());
+                    ui::draw_bottom_bar(&mut canvas, pipeline.profile());
+                    canvas.flush(&mut display, ui::BOTTOM_BAR)?;
+                    canvas.flush(&mut display, ui::VIEWFINDER)?; // clear the old letterbox
+                }
+                Some(hit) if Some(hit) != selected => {
+                    log::info!("menu: {}", ui::menu_name(hit));
+                    selected = Some(hit);
+                    ui::draw_sidebar(&mut canvas, selected);
+                    canvas.flush(&mut display, ui::SIDEBAR)?;
+                }
+                _ => {}
             }
         }
         was_touching = point.is_some();
@@ -100,18 +118,13 @@ fn main() -> Result<(), Box<dyn Error>> {
         let t0 = Instant::now();
         let frame = camera.capture()?;
         let t1 = Instant::now();
-        scaler.cover(frame.bytes(), frame.width(), frame.height(), &mut view, VIEW_TRANSFORM)?;
+        viewfinder.scale(&mut scaler, frame.bytes(), frame.width(), frame.height(), VIEW_TRANSFORM)?;
         drop(frame); // hand the buffer back to the camera as soon as possible
         let t2 = Instant::now();
-        // The ISP writes native-endian RGB565; the panel wants big-endian. Convert
-        // while copying each band into the display's DMA strip.
-        display.draw_with(vf.x, vf.y, vf.w, vf.h, |first_row, band| {
-            let start = usize::from(first_row) * usize::from(vf.w);
-            for (dst, &src) in band.iter_mut().zip(&view[start..]) {
-                *dst = Rgb565::from_rgb565(src);
-            }
-        })?;
-        stats.record(t1 - t0, t2 - t1, t2.elapsed());
+        viewfinder.process(&pipeline);
+        let t3 = Instant::now();
+        viewfinder.draw(&mut display)?;
+        stats.record([t1 - t0, t2 - t1, t3 - t2, t3.elapsed()]);
     }
 }
 
@@ -119,32 +132,29 @@ fn main() -> Result<(), Box<dyn Error>> {
 struct Stats {
     since: Instant,
     frames: u32,
-    wait: Duration,
-    scale: Duration,
-    draw: Duration,
+    /// Accumulated time per stage: wait for frame, PPA scale, pipeline, draw.
+    stages: [Duration; 4],
 }
 
 impl Default for Stats {
     fn default() -> Self {
-        Self { since: Instant::now(), frames: 0, wait: Duration::ZERO, scale: Duration::ZERO, draw: Duration::ZERO }
+        Self { since: Instant::now(), frames: 0, stages: [Duration::ZERO; 4] }
     }
 }
 
 impl Stats {
-    fn record(&mut self, wait: Duration, scale: Duration, draw: Duration) {
+    fn record(&mut self, stages: [Duration; 4]) {
         self.frames += 1;
-        self.wait += wait;
-        self.scale += scale;
-        self.draw += draw;
+        for (total, d) in self.stages.iter_mut().zip(stages) {
+            *total += d;
+        }
         let elapsed = self.since.elapsed();
         if elapsed >= STATS_INTERVAL {
-            let avg = |d: Duration| d.as_secs_f32() * 1000.0 / self.frames as f32;
+            let [wait, scale, process, draw] =
+                self.stages.map(|d| d.as_secs_f32() * 1000.0 / self.frames as f32);
             log::info!(
-                "viewfinder: {:.1} fps | wait {:.1} ms, scale {:.1} ms, draw {:.1} ms",
+                "viewfinder: {:.1} fps | wait {wait:.1} ms, scale {scale:.1} ms, pipeline {process:.1} ms, draw {draw:.1} ms",
                 self.frames as f32 / elapsed.as_secs_f32(),
-                avg(self.wait),
-                avg(self.scale),
-                avg(self.draw),
             );
             *self = Self::default();
         }

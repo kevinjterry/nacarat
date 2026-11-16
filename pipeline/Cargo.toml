@@ -1,0 +1,12 @@
+[package]
+name = "nacarat-pipeline"
+version = "0.1.0"
+edition = "2021"
+description = "Hardware-independent image pipeline: profiles, colour adjustment, quantisation/dithering."
+
+# No dependencies: this crate must build for both the ESP32-P4 and the host, so effects
+# can be developed and tested on a desktop (see examples/process.rs).
+[dependencies]
+
+[dev-dependencies]
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }

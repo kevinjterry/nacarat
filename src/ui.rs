@@ -15,6 +15,8 @@ use embedded_graphics::primitives::{PrimitiveStyle, PrimitiveStyleBuilder, Recta
 use embedded_graphics::text::{Alignment, Text};
 use esp_idf_svc::sys::EspError;
 
+use nacarat_pipeline::Profile;
+
 use crate::display::{Display, Rgb565};
 
 /// A screen-space rectangle in display pixels.
@@ -99,14 +101,15 @@ impl DrawTarget for Canvas {
 /// Placeholder menu entries for the sidebar.
 const MENU: [&str; 4] = ["PRO", "FX", "IMG", "SET"];
 
-/// Placeholder adjustments for the bottom bar: label and value in -100..=100.
-const ADJUSTMENTS: [(&str, i8); 3] = [("BRI", 0), ("CON", 20), ("SAT", -35)];
+/// Width of the profile-name area at the left of the bottom bar.
+const PROFILE_NAME_W: i32 = 100;
 
-/// Draws the sidebar and bottom bar into `canvas` (not the viewfinder region).
-pub fn draw_chrome(canvas: &mut Canvas, selected: Option<usize>) {
+/// Draws everything into `canvas`. The viewfinder region is left as background (it
+/// serves as the letterbox around previews smaller than the viewfinder).
+pub fn draw_chrome(canvas: &mut Canvas, selected: Option<usize>, profile: &Profile) {
     let _ = canvas.clear(BG);
     draw_sidebar(canvas, selected);
-    draw_bottom_bar(canvas);
+    draw_bottom_bar(canvas, profile);
 }
 
 /// Sidebar menu entry under screen point (`x`, `y`), if any.
@@ -145,17 +148,26 @@ pub fn draw_sidebar(canvas: &mut Canvas, selected: Option<usize>) {
     }
 }
 
-fn draw_bottom_bar(canvas: &mut Canvas) {
+/// Redraws the bottom bar: active profile name and its colour adjustments.
+pub fn draw_bottom_bar(canvas: &mut Canvas, profile: &Profile) {
     let _ = to_eg(BOTTOM_BAR).into_styled(PrimitiveStyle::with_fill(PANEL)).draw(canvas);
     let label = MonoTextStyle::new(&FONT_6X10, TEXT);
+    let title = MonoTextStyle::new(&FONT_7X13_BOLD, ACCENT);
     let track = PrimitiveStyle::with_fill(OUTLINE);
     let fill = PrimitiveStyle::with_fill(ACCENT);
-
-    let slot_w = i32::from(BOTTOM_BAR.w) / ADJUSTMENTS.len() as i32;
     let top = i32::from(BOTTOM_BAR.y);
-    for (i, (name, value)) in ADJUSTMENTS.iter().enumerate() {
-        let left = i32::from(BOTTOM_BAR.x) + slot_w * i as i32 + 12;
-        let width = (slot_w - 24) as u32;
+
+    let name_left = i32::from(BOTTOM_BAR.x) + 10;
+    let _ = Text::new(&profile.name, Point::new(name_left, top + 26), title).draw(canvas);
+    let size = format!("{}x{}", profile.output.width, profile.output.height);
+    let _ = Text::new(&size, Point::new(name_left, top + 42), label).draw(canvas);
+
+    let c = profile.color;
+    let adjustments = [("BRI", c.brightness), ("CON", c.contrast), ("SAT", c.saturation)];
+    let slot_w = (i32::from(BOTTOM_BAR.w) - PROFILE_NAME_W) / adjustments.len() as i32;
+    for (i, (name, value)) in adjustments.iter().enumerate() {
+        let left = i32::from(BOTTOM_BAR.x) + PROFILE_NAME_W + slot_w * i as i32 + 8;
+        let width = (slot_w - 16) as u32;
         let _ = Text::new(&format!("{name} {value:+}"), Point::new(left, top + 22), label).draw(canvas);
         // Track, then the filled part from the centre (0) to the value.
         let track_rect = Rectangle::new(Point::new(left, top + 36), Size::new(width, 6));
