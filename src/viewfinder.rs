@@ -78,40 +78,6 @@ impl Viewfinder {
 }
 
 impl Viewfinder {
-    /// Shows `image` (any size, e.g. a saved photo) in the preview area, nearest-
-    /// neighbour scaled to fit it, with a thin `border` around it.
-    pub fn show_still(&self, image: &Image, display: &mut Display, border: Rgb565) -> Result<(), EspError> {
-        let a = self.area;
-        let (src_w, src_h) = (image.width() as usize, image.height() as usize);
-        let (dst_w, dst_h) = (usize::from(a.w), usize::from(a.h));
-        let pixels = image.pixels();
-        display.draw_with(a.x, a.y, a.w, a.h, |first_row, band| {
-            for (i, dst_row) in band.chunks_exact_mut(dst_w).enumerate() {
-                let sy = (usize::from(first_row) + i) * src_h / dst_h;
-                let src_row = &pixels[sy * src_w..][..src_w];
-                for (dx, dst) in dst_row.iter_mut().enumerate() {
-                    let [r, g, b] = src_row[dx * src_w / dst_w];
-                    *dst = Rgb565::new(r, g, b);
-                }
-            }
-        })?;
-        // 2 px frame just outside the image, clipped to the viewfinder.
-        let (x0, y0) = (a.x.saturating_sub(2).max(VIEWFINDER.x), a.y.saturating_sub(2).max(VIEWFINDER.y));
-        let x1 = (a.x + a.w + 2).min(VIEWFINDER.x + VIEWFINDER.w);
-        let y1 = (a.y + a.h + 2).min(VIEWFINDER.y + VIEWFINDER.h);
-        for (x, y, w, h) in [
-            (x0, y0, x1 - x0, a.y - y0),
-            (x0, a.y + a.h, x1 - x0, y1 - (a.y + a.h)),
-            (x0, a.y, a.x - x0, a.h),
-            (a.x + a.w, a.y, x1 - (a.x + a.w), a.h),
-        ] {
-            if w > 0 && h > 0 {
-                display.fill_rect(x, y, w, h, border)?;
-            }
-        }
-        Ok(())
-    }
-
     /// Fills the preview area with one colour.
     pub fn fill(&self, display: &mut Display, color: Rgb565) -> Result<(), EspError> {
         display.fill_rect(self.area.x, self.area.y, self.area.w, self.area.h, color)

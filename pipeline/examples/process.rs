@@ -10,7 +10,7 @@ use std::path::PathBuf;
 
 use image::imageops::FilterType;
 use image::{RgbImage, imageops};
-use nacarat_pipeline::{ColorAdjust, Dither, Image, OutputSize, Palette, Pipeline, Profile, Quantize};
+use nacarat_pipeline::{ColorAdjust, Dither, Image, Mapping, OutputSize, Palette, Pipeline, Profile, Quantize};
 
 /// Each output pixel becomes a ZOOM x ZOOM block so dither patterns stay visible.
 const ZOOM: u32 = 3;
@@ -59,7 +59,7 @@ fn write_gallery(photo: &RgbImage, path: &std::path::Path) -> Result<(), Box<dyn
                 name: String::new(),
                 output: OutputSize { width: TILE.0, height: TILE.1 },
                 color: ColorAdjust { contrast: 15, ..Default::default() },
-                quantize: Quantize { method: *method, palette: palette.clone(), amount: 80 },
+                quantize: Quantize { method: *method, palette: palette.clone(), mapping: Mapping::Colour, amount: 80 },
             };
             let mut img = Image::from_pixels(TILE.0, TILE.1, source.pixels().map(|p| p.0).collect());
             Pipeline::new(profile).process(&mut img);

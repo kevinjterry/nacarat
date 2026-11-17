@@ -6,12 +6,14 @@ use std::io::BufWriter;
 use std::path::{Path, PathBuf};
 
 use esp_idf_svc::sys::{self, esp, EspError};
-use nacarat_pipeline::{Dither, Image, Profile};
+use nacarat_pipeline::{palettes, Dither, Image, Palette, Profile};
 
 const MOUNT_POINT: &CStr = c"/sdcard";
 /// On-chip LDO channel that powers the card slot on this board.
 const SD_LDO_CHANNEL: i32 = 4;
 const PHOTO_DIR: &str = "/sdcard/NACARAT";
+/// Palette files (.hex, .gpl, .txt) dropped here show up in the PAL list.
+const PALETTE_DIR: &str = "/sdcard/NACARAT/PALETTES";
 
 pub struct Storage {
     card: *mut sys::sdmmc_card_t,
@@ -33,6 +35,42 @@ impl Storage {
         let mb = c.csd.capacity.max(0) as u64 * c.csd.sector_size.max(0) as u64 / (1024 * 1024);
         log::info!("microSD mounted: {mb} MB, next photo #{}", storage.next_number);
         Ok(storage)
+    }
+
+    /// Reads every palette file in [`PALETTE_DIR`], sorted by name. Bad files are
+    /// logged and skipped. Creates the folder if it's missing, so it's easy to find.
+    pub fn load_palettes(&self) -> Vec<Palette> {
+        if let Err(e) = fs::create_dir_all(PALETTE_DIR) {
+            log::warn!("can't create {PALETTE_DIR}: {e}");
+            return Vec::new();
+        }
+        let Ok(entries) = fs::read_dir(PALETTE_DIR) else { return Vec::new() };
+        let mut names: Vec<String> = entries.filter_map(|e| e.ok()?.file_name().into_string().ok()).collect();
+        log::info!("{PALETTE_DIR}: {} file(s)", names.len());
+        names.sort_by_key(|n| n.to_ascii_lowercase());
+        let mut loaded = Vec::new();
+        for name in names {
+            // Skip macOS metadata files (._name) and anything that isn't a palette.
+            let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase());
+            if name.starts_with('.') {
+                continue;
+            }
+            if !matches!(ext.as_deref(), Some("hex" | "gpl" | "txt")) {
+                log::info!("palette folder: ignoring {name} (not .hex/.gpl/.txt)");
+                continue;
+            }
+            let parsed = fs::read_to_string(Path::new(PALETTE_DIR).join(&name))
+                .map_err(|e| e.to_string())
+                .and_then(|text| palettes::parse(&name, &text));
+            match parsed {
+                Ok(p) => {
+                    log::info!("palette {}: {} colours", p.name, p.colors.len());
+                    loaded.push(p);
+                }
+                Err(e) => log::warn!("palette {name} skipped: {e}"),
+            }
+        }
+        loaded
     }
 
     /// Saves `image` as the next `IMG_####.png`. Profiles that quantise to a palette

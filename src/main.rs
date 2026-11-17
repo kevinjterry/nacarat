@@ -3,6 +3,7 @@ mod camera;
 #[allow(dead_code)]
 mod display;
 mod i2c;
+mod input;
 mod scaler;
 mod shutter;
 mod storage;
@@ -22,7 +23,8 @@ use nacarat_pipeline::{params, Image, Param, Pipeline, Profile};
 use i2c::I2cBus;
 use touch::Touch;
 use scaler::{FrameBuffer, Rotation, Scaler, Transform};
-use shutter::Shutter;
+use input::Input;
+use shutter::{Button, Shutter};
 use storage::Storage;
 use ui::Canvas;
 use viewfinder::Viewfinder;
@@ -39,25 +41,10 @@ const VIEW_TRANSFORM: Transform = Transform {
 const MENU_PROFILE: usize = 0;
 const MENU_EFFECT: usize = 1;
 const MENU_IMAGE: usize = 2;
-const MENU_SETTINGS: usize = 3;
-/// How long a just-taken photo stays on screen in `Feedback::Review`.
-const REVIEW_TIME: Duration = Duration::from_millis(1000);
 /// How long a status message replaces the profile name in the bottom bar.
 const STATUS_TIME: Duration = Duration::from_millis(1500);
-/// Minimum time the Blink feedback (black + logo) stays up, even if capture is faster.
+/// Minimum time the shutter blink (black + logo) stays up, even if capture is faster.
 const BLINK_MIN: Duration = Duration::from_millis(300);
-/// Amber, matching the UI accent.
-const REVIEW_BORDER: Rgb565 = Rgb565::new(224, 160, 32);
-
-/// What the viewfinder does when a photo is taken. SET switches between them;
-/// Blink is the default.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Feedback {
-    /// Freeze the saved photo on screen briefly, framed in amber.
-    Review,
-    /// Black out the viewfinder (with the logo in the centre) while capturing.
-    Blink,
-}
 
 /// A press shorter than this counts as a tap (not a drag).
 const TAP_MAX: Duration = Duration::from_millis(250);
@@ -98,14 +85,22 @@ fn main() -> Result<(), Box<dyn Error>> {
     display.set_brightness(100)?;
 
     // Shared I2C bus (SDA GPIO7, SCL GPIO8): camera SCCB + touch controller.
-    let i2c = I2cBus::new(p.i2c0, p.pins.gpio7, p.pins.gpio8)?;
-    let mut touch = Touch::new(&i2c, p.pins.gpio29)?;
-    let mut shutter = Shutter::new(&i2c, p.pins.gpio35)?;
-    let mut camera = Camera::new(&i2c)?;
+    // Leaked: it lives for the whole program and the input thread needs 'static.
+    let i2c: &'static I2cBus = Box::leak(Box::new(I2cBus::new(p.i2c0, p.pins.gpio7, p.pins.gpio8)?));
+    let touch = Touch::new(i2c, p.pins.gpio29)?;
+    let shutter = Shutter::new(i2c, p.pins.gpio35)?;
+    let mut camera = Camera::new(i2c)?;
     // Photos need a card; the viewfinder works without one.
     let mut storage = Storage::mount()
         .inspect_err(|e| log::warn!("microSD not mounted ({e}); photos can't be saved"))
         .ok();
+    // Card palettes join the built-ins in the PAL list (must happen before first use).
+    if let Some(storage) = &storage {
+        let extra = storage.load_palettes();
+        let count = extra.len();
+        nacarat_pipeline::palettes::install(extra);
+        log::info!("{count} palette(s) loaded from microSD");
+    }
     log::info!("Camera streaming: {}x{} RGB565", camera.width(), camera.height());
 
     // Working copies of the presets; slider edits persist while cycling profiles.
@@ -123,85 +118,82 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     let mut scaler = Scaler::new()?;
     let mut stats = Stats::default();
-    let mut feedback = Feedback::Blink;
     let logo = ui::logo();
-    let mut review_until: Option<Instant> = None;
     let mut status: Option<([String; 2], Instant)> = None;
-    let mut was_touching = false;
+    let inputs = input::spawn(touch, shutter)?;
     let mut dragging: Option<usize> = None;
     let mut press_start = Instant::now();
     // Slider and release time of the last short tap, for double-tap detection.
     let mut last_tap: Option<(usize, Instant)> = None;
     loop {
-        let point = touch.read().unwrap_or_else(|e| {
-            log::warn!("touch read failed: {e}");
-            None
-        });
         let mut redraw_bar = false;
-        match (point, was_touching) {
-            // New press.
-            (Some(pt), false) => {
-                if let Some(hit) = ui::sidebar_hit(pt.x, pt.y) {
-                    match hit {
-                        MENU_PROFILE => {
-                            profile_index = (profile_index + 1) % presets.len();
-                            pipeline.set_profile(presets[profile_index].clone());
-                            viewfinder = Viewfinder::new(pipeline.profile().output)?;
-                            log::info!("Profile: {} (preview {})", pipeline.profile().name, viewfinder.describe());
-                            canvas.flush(&mut display, ui::VIEWFINDER)?; // clear the old letterbox
+        let mut shot: Option<Button> = None;
+        // Everything since the last frame. Consecutive moves collapse to the latest.
+        let mut events: Vec<Input> = Vec::new();
+        for event in inputs.try_iter() {
+            if matches!((event, events.last()), (Input::Move(_), Some(Input::Move(_)))) {
+                events.pop();
+            }
+            events.push(event);
+        }
+        for event in events {
+            match event {
+                Input::Press(pt, now) => {
+                    if let Some(hit) = ui::sidebar_hit(pt.x, pt.y) {
+                        match hit {
+                            MENU_PROFILE => {
+                                profile_index = (profile_index + 1) % presets.len();
+                                activate(&presets[profile_index], &mut pipeline, &mut viewfinder, &canvas, &mut display)?;
+                            }
+                            MENU_EFFECT | MENU_IMAGE => {
+                                group = if hit == MENU_EFFECT { params::EFFECT } else { params::TONE };
+                                selected = Some(hit);
+                                ui::draw_sidebar(&mut canvas, selected);
+                                canvas.flush(&mut display, ui::SIDEBAR)?;
+                            }
+                            _ => log::info!("menu: {} (not implemented)", ui::menu_name(hit)),
                         }
-                        MENU_EFFECT | MENU_IMAGE => {
-                            group = if hit == MENU_EFFECT { params::EFFECT } else { params::TONE };
-                            selected = Some(hit);
-                            ui::draw_sidebar(&mut canvas, selected);
-                            canvas.flush(&mut display, ui::SIDEBAR)?;
+                        redraw_bar = true;
+                    } else if ui::size_hit(pt.x, pt.y) {
+                        // Tap the size under the profile name: step to the next resolution.
+                        let profile = &mut presets[profile_index];
+                        profile.output = profile.output.next();
+                        activate(profile, &mut pipeline, &mut viewfinder, &canvas, &mut display)?;
+                        redraw_bar = true;
+                    } else if let Some(i) = ui::slider_hit(pt.x, pt.y, group.len()) {
+                        let param = &group[i];
+                        let profile = &mut presets[profile_index];
+                        if param.get(profile).is_some() {
+                            if last_tap.is_some_and(|(j, t)| j == i && now - t < DOUBLE_TAP) {
+                                edit(profile, &mut pipeline, param, param.default);
+                                last_tap = None;
+                            } else {
+                                dragging = Some(i);
+                                press_start = now;
+                                edit(profile, &mut pipeline, param, param.at_fraction(ui::slider_fraction(i, group.len(), pt.x)));
+                            }
+                            redraw_bar = true;
                         }
-                        MENU_SETTINGS => {
-                            feedback = match feedback {
-                                Feedback::Review => Feedback::Blink,
-                                Feedback::Blink => Feedback::Review,
-                            };
-                            log::info!("shutter feedback: {feedback:?}");
-                            status = Some((["Shutter".into(), format!("{feedback:?}")], Instant::now()));
-                        }
-                        _ => log::info!("menu: {} (not implemented)", ui::menu_name(hit)),
                     }
-                    redraw_bar = true;
-                } else if let Some(i) = ui::slider_hit(pt.x, pt.y, group.len()) {
-                    let param = &group[i];
-                    let profile = &mut presets[profile_index];
-                    if param.get(profile).is_some() {
-                        let now = Instant::now();
-                        if last_tap.is_some_and(|(j, t)| j == i && now - t < DOUBLE_TAP) {
-                            edit(profile, &mut pipeline, param, param.default);
-                            last_tap = None;
-                        } else {
-                            dragging = Some(i);
-                            press_start = now;
-                            edit(profile, &mut pipeline, param, param.at_fraction(ui::slider_fraction(i, pt.x)));
-                        }
+                }
+                // Finger held: follow it along the slider being dragged.
+                Input::Move(pt) => {
+                    if let Some(i) = dragging {
+                        let param = &group[i];
+                        let value = param.at_fraction(ui::slider_fraction(i, group.len(), pt.x));
+                        redraw_bar = edit(&mut presets[profile_index], &mut pipeline, param, value);
+                    }
+                }
+                // Released. A short press on a slider is a tap (half of a double-tap).
+                Input::Release(at) => {
+                    if let Some(i) = dragging.take() {
+                        last_tap = (at - press_start < TAP_MAX).then_some((i, at));
                         redraw_bar = true;
                     }
                 }
+                Input::Shutter(button) => shot = shot.or(Some(button)),
             }
-            // Finger held: follow it along the slider being dragged.
-            (Some(pt), true) => {
-                if let Some(i) = dragging {
-                    let param = &group[i];
-                    let value = param.at_fraction(ui::slider_fraction(i, pt.x));
-                    redraw_bar = edit(&mut presets[profile_index], &mut pipeline, param, value);
-                }
-            }
-            // Released. A short press on a slider is a tap (half of a double-tap).
-            (None, true) => {
-                if let Some(i) = dragging.take() {
-                    last_tap = (press_start.elapsed() < TAP_MAX).then(|| (i, Instant::now()));
-                    redraw_bar = true;
-                }
-            }
-            (None, false) => {}
         }
-        was_touching = point.is_some();
         if status.as_ref().is_some_and(|(_, since)| since.elapsed() >= STATUS_TIME) {
             status = None;
             redraw_bar = true;
@@ -211,46 +203,28 @@ fn main() -> Result<(), Box<dyn Error>> {
             canvas.flush(&mut display, ui::BOTTOM_BAR)?;
         }
 
-        if let Some(button) = shutter.poll() {
-            if feedback == Feedback::Blink {
-                viewfinder.fill(&mut display, Rgb565::BLACK)?;
-                viewfinder.draw_centred(&mut display, &logo)?;
-            }
+        if let Some(button) = shot {
+            viewfinder.fill(&mut display, Rgb565::BLACK)?;
+            viewfinder.draw_centred(&mut display, &logo)?;
             let start = Instant::now();
             let label = match button {
-                shutter::Button::Boot => "BOOT",
-                shutter::Button::Power => "PWR",
+                Button::Boot => "BOOT",
+                Button::Power => "PWR",
             };
             match take_photo(&mut camera, &mut scaler, &pipeline, storage.as_mut()) {
-                Ok((path, photo)) => {
+                Ok(path) => {
                     log::info!("{label}: saved {} in {} ms", path.display(), start.elapsed().as_millis());
                     let name = path.file_stem().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
                     status = Some(([name, label.into()], Instant::now()));
-                    if feedback == Feedback::Review {
-                        viewfinder.show_still(&photo, &mut display, REVIEW_BORDER)?;
-                        review_until = Some(Instant::now() + REVIEW_TIME);
-                    }
                 }
                 Err(e) => {
                     log::error!("{label}: photo failed: {e}");
                     status = Some((["Not saved".into(), e.to_string()], Instant::now()));
                 }
             }
-            if feedback == Feedback::Blink {
-                std::thread::sleep(BLINK_MIN.saturating_sub(start.elapsed()));
-            }
+            std::thread::sleep(BLINK_MIN.saturating_sub(start.elapsed()));
             ui::draw_bottom_bar(&mut canvas, pipeline.profile(), group, dragging, status.as_ref().map(|(s, _)| s));
             canvas.flush(&mut display, ui::BOTTOM_BAR)?;
-        }
-
-        // While reviewing a photo, keep it on screen (touch and buttons stay live).
-        if let Some(until) = review_until {
-            if Instant::now() < until {
-                std::thread::sleep(Duration::from_millis(20));
-                continue;
-            }
-            review_until = None;
-            canvas.flush(&mut display, ui::VIEWFINDER)?; // remove the border
         }
 
         let t0 = Instant::now();
@@ -272,7 +246,7 @@ fn take_photo(
     scaler: &mut Scaler,
     pipeline: &Pipeline,
     storage: Option<&mut Storage>,
-) -> Result<(std::path::PathBuf, Image), Box<dyn Error>> {
+) -> Result<std::path::PathBuf, Box<dyn Error>> {
     let storage = storage.ok_or("no microSD card")?;
     let out = pipeline.profile().output;
     let mut scaled = FrameBuffer::new(out.width, out.height)?;
@@ -282,8 +256,22 @@ fn take_photo(
     let mut image = Image::new(out.width, out.height);
     image.load_rgb565(&scaled);
     pipeline.process(&mut image);
-    let path = storage.save_photo(&image, pipeline.profile())?;
-    Ok((path, image))
+    Ok(storage.save_photo(&image, pipeline.profile())?)
+}
+
+/// Makes `profile` live: updates the pipeline, resizes the preview and clears the
+/// old letterbox.
+fn activate(
+    profile: &Profile,
+    pipeline: &mut Pipeline,
+    viewfinder: &mut Viewfinder,
+    canvas: &Canvas,
+    display: &mut Display,
+) -> Result<(), EspError> {
+    pipeline.set_profile(profile.clone());
+    *viewfinder = Viewfinder::new(profile.output)?;
+    log::info!("Profile: {} {}x{} (preview {})", profile.name, profile.output.width, profile.output.height, viewfinder.describe());
+    canvas.flush(display, ui::VIEWFINDER)
 }
 
 /// Sets `param` on `profile` and pushes the result to `pipeline`. Returns whether

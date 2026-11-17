@@ -1,14 +1,17 @@
 //! Adjustable profile settings, described as data so UIs can list, draw and edit them
 //! without knowing the profile structure. Adding a slider = adding a [`Param`] here.
 
-use crate::profile::{Dither, Palette, Profile};
+use crate::palettes;
+use crate::profile::{Dither, Mapping, Profile};
 
 /// One adjustable setting on a [`Profile`].
 #[derive(Clone, Copy)]
 pub struct Param {
     pub label: &'static str,
     pub min: i32,
-    pub max: i32,
+    /// Upper bound; a function because some ranges (e.g. palettes) are only known at
+    /// run time.
+    max: fn() -> i32,
     /// Value restored by "reset".
     pub default: i32,
     /// For settings that pick from a list: the option names, indexed by value.
@@ -25,9 +28,14 @@ impl Param {
         (self.get)(profile)
     }
 
+    /// Largest allowed value.
+    pub fn max(&self) -> i32 {
+        (self.max)()
+    }
+
     /// Sets the value (clamped to range). Returns whether the profile changed.
     pub fn set(&self, profile: &mut Profile, value: i32) -> bool {
-        let value = value.clamp(self.min, self.max);
+        let value = value.clamp(self.min, self.max());
         if self.get(profile).is_none_or(|v| v == value) {
             return false;
         }
@@ -46,13 +54,13 @@ impl Param {
 
     /// Where `value` sits in the range, 0.0..=1.0.
     pub fn fraction(&self, value: i32) -> f32 {
-        (value - self.min) as f32 / (self.max - self.min) as f32
+        (value - self.min) as f32 / (self.max() - self.min).max(1) as f32
     }
 
     /// Value at `fraction` (0.0..=1.0) of the range, rounded.
     pub fn at_fraction(&self, fraction: f32) -> i32 {
         let f = fraction.clamp(0.0, 1.0);
-        self.min + (f * (self.max - self.min) as f32).round() as i32
+        self.min + (f * (self.max() - self.min) as f32).round() as i32
     }
 }
 
@@ -61,7 +69,7 @@ pub const TONE: &[Param] = &[
     Param {
         label: "BRI",
         min: -100,
-        max: 100,
+        max: || 100,
         default: 0,
         options: Vec::new,
         get: |p| Some(p.color.brightness.into()),
@@ -70,7 +78,7 @@ pub const TONE: &[Param] = &[
     Param {
         label: "CON",
         min: -100,
-        max: 100,
+        max: || 100,
         default: 0,
         options: Vec::new,
         get: |p| Some(p.color.contrast.into()),
@@ -79,7 +87,7 @@ pub const TONE: &[Param] = &[
     Param {
         label: "SAT",
         min: -100,
-        max: 100,
+        max: || 100,
         default: 0,
         options: Vec::new,
         get: |p| Some(p.color.saturation.into()),
@@ -92,7 +100,7 @@ pub const EFFECT: &[Param] = &[
     Param {
         label: "ALGO",
         min: 0,
-        max: Dither::ALL.len() as i32 - 1,
+        max: || Dither::ALL.len() as i32 - 1,
         default: 0,
         options: || Dither::ALL.iter().map(|d| d.label()).collect(),
         get: |p| Dither::ALL.iter().position(|d| *d == p.quantize.method).map(|i| i as i32),
@@ -101,20 +109,32 @@ pub const EFFECT: &[Param] = &[
     Param {
         label: "PAL",
         min: 0,
-        max: 5, // Palette::builtins().len() - 1; checked by a test
+        max: || palettes::library().len() as i32 - 1,
         default: 0,
-        options: || vec!["Mono", "Grey4", "Green4", "Sepia4", "CMW", "RGB8"],
-        // n/a when not quantising, or when the profile has a non-built-in palette.
+        options: || palettes::library().iter().map(|p| p.name.as_str()).collect(),
+        // n/a when not quantising, or when the profile's palette isn't in the library.
         get: |p| match p.quantize.method {
             Dither::Off => None,
-            _ => Palette::builtins().iter().position(|b| b.colors == p.quantize.palette.colors).map(|i| i as i32),
+            _ => palettes::library().iter().position(|b| b.colors == p.quantize.palette.colors).map(|i| i as i32),
         },
-        set: |p, v| p.quantize.palette = Palette::builtins().swap_remove(v as usize),
+        set: |p, v| p.quantize.palette = palettes::library()[v as usize].clone(),
+    },
+    Param {
+        label: "MAP",
+        min: 0,
+        max: || Mapping::ALL.len() as i32 - 1,
+        default: 0,
+        options: || Mapping::ALL.iter().map(|m| m.label()).collect(),
+        get: |p| match p.quantize.method {
+            Dither::Off => None,
+            _ => Mapping::ALL.iter().position(|m| *m == p.quantize.mapping).map(|i| i as i32),
+        },
+        set: |p, v| p.quantize.mapping = Mapping::ALL[v as usize],
     },
     Param {
         label: "AMT",
         min: 0,
-        max: 100,
+        max: || 100,
         default: 50,
         options: Vec::new,
         // Only ordered and diffusion dithers have a strength.
@@ -129,6 +149,23 @@ pub const EFFECT: &[Param] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn effect(label: &str) -> &'static Param {
+        EFFECT.iter().find(|p| p.label == label).unwrap()
+    }
+
+    #[test]
+    fn map_switches_mapping_and_is_na_without_palette() {
+        let map = effect("MAP");
+        let mut p = preset("Natural");
+        assert_eq!(map.get(&p), None);
+        let mut mono = preset("Mono Bayer");
+        assert_eq!(map.display(map.get(&mono).unwrap()), "Colour");
+        assert!(map.set(&mut mono, 1));
+        assert_eq!(mono.quantize.mapping, Mapping::Tone);
+        p.quantize.method = Dither::Nearest;
+        assert!(map.get(&p).is_some());
+    }
 
     fn preset(name: &str) -> Profile {
         Profile::presets().into_iter().find(|p| p.name == name).unwrap()
@@ -145,7 +182,7 @@ mod tests {
 
     #[test]
     fn amount_only_applies_to_dithering_methods() {
-        let amount = &EFFECT[2];
+        let amount = effect("AMT");
         let mut natural = preset("Natural");
         assert_eq!(amount.get(&natural), None);
         assert!(!amount.set(&mut natural, 50));
@@ -157,7 +194,7 @@ mod tests {
 
     #[test]
     fn algo_switch_enables_palette_and_amount() {
-        let (algo, pal, amount) = (&EFFECT[0], &EFFECT[1], &EFFECT[2]);
+        let (algo, pal, amount) = (effect("ALGO"), effect("PAL"), effect("AMT"));
         let mut p = preset("Natural");
         assert_eq!(pal.get(&p), None);
         let atkinson = Dither::ALL.iter().position(|d| d.label() == "Atkinson").unwrap() as i32;
@@ -168,11 +205,11 @@ mod tests {
     }
 
     #[test]
-    fn palette_options_match_builtins() {
-        let pal = &EFFECT[1];
-        let names: Vec<String> = Palette::builtins().into_iter().map(|p| p.name).collect();
+    fn palette_options_match_library() {
+        let pal = effect("PAL");
+        let names: Vec<&str> = palettes::library().iter().map(|p| p.name.as_str()).collect();
         assert_eq!((pal.options)(), names);
-        assert_eq!(pal.max as usize, names.len() - 1);
+        assert_eq!(pal.max() as usize, names.len() - 1);
     }
 
     #[test]

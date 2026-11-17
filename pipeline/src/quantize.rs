@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use crate::image::{Image, Rgb};
-use crate::profile::{Bayer, Dither, Palette, Quantize};
+use crate::profile::{Bayer, Dither, Mapping, Palette, Quantize};
 
 /// A [`Quantize`] setting prepared for use (tables precomputed).
 pub(crate) enum QuantizeStage {
@@ -39,7 +39,15 @@ impl QuantizeStage {
             Dither::Ordered(matrix) => {
                 let size = matrix.size();
                 let n = (size * size) as i32;
-                let spread = amount * 255 / 100;
+                // Pattern strength. Colour mapping keeps the original full-range spread
+                // (tuned for mono). Tone mapping spans one step of the dark-to-light
+                // ramp, so the pattern blends neighbouring colours instead of smearing
+                // across the whole palette.
+                let range = match q.mapping {
+                    Mapping::Colour => 255,
+                    Mapping::Tone => 255 / (q.palette.colors.len() as i32 - 1).max(1),
+                };
+                let spread = amount * range / 100;
                 // Map matrix entries 0..n to offsets centred on zero, scaled by spread.
                 let bias = bayer(matrix)
                     .into_iter()
@@ -177,7 +185,7 @@ mod tests {
     use crate::profile::Kernel;
 
     fn q(method: Dither, palette: Palette, amount: u8) -> Quantize {
-        Quantize { method, palette, amount }
+        Quantize { method, palette, mapping: Mapping::Colour, amount }
     }
 
     fn run(quantize: &Quantize, img: &mut Image) {

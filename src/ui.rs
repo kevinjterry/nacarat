@@ -147,9 +147,15 @@ pub fn draw_chrome(canvas: &mut Canvas, selected: Option<usize>, profile: &Profi
     draw_bottom_bar(canvas, profile, group, None, None);
 }
 
+/// Extra width (into the viewfinder) that still counts as a sidebar tap. Taps on
+/// the buttons were measured landing ~10 px right of where the finger aimed.
+const SIDEBAR_SLOP: u16 = 16;
+
 /// Sidebar menu entry under screen point (`x`, `y`), if any.
 pub fn sidebar_hit(x: u16, y: u16) -> Option<usize> {
-    if !SIDEBAR.contains(x, y) {
+    // The slop only extends over the viewfinder, not into the bottom bar's controls.
+    let slop = if y < BOTTOM_BAR.y { SIDEBAR_SLOP } else { 0 };
+    if !(SIDEBAR.y..SIDEBAR.y + SIDEBAR.h).contains(&y) || x >= SIDEBAR.x + SIDEBAR.w + slop {
         return None;
     }
     let pitch = SIDEBAR.h / MENU.len() as u16;
@@ -208,17 +214,28 @@ pub fn draw_bottom_bar(
         None => (profile.name.as_str(), size.as_str()),
     };
     let _ = Text::new(line1, Point::new(name_left, top + 26), title).draw(canvas);
+    if status.is_none() {
+        // The size is a button: tap it to step through resolutions.
+        let size_button = Rectangle::new(Point::new(name_left - 4, top + 31), Size::new(PROFILE_NAME_W as u32 - 16, 16));
+        let _ = RoundedRectangle::with_equal_corners(size_button, Size::new(4, 4))
+            .into_styled(PrimitiveStyle::with_stroke(OUTLINE, 1))
+            .draw(canvas);
+    }
     let _ = Text::new(line2, Point::new(name_left, top + 42), label).draw(canvas);
 
-    for (i, param) in group.iter().enumerate().take(SLIDER_SLOTS) {
-        let track = slider_track(i);
+    let slots = group.len().min(MAX_SLIDERS);
+    for (i, param) in group.iter().enumerate().take(slots) {
+        let track = slider_track(i, slots);
         let Some(value) = param.get(profile) else {
             // Not applicable to this profile (e.g. dither strength on a full-colour profile).
             let _ = Text::new(&format!("{} n/a", param.label), Point::new(track.x, top + 22), dimmed).draw(canvas);
             continue;
         };
         let style = if active == Some(i) { title } else { label };
-        let _ = Text::new(&format!("{} {}", param.label, param.display(value)), Point::new(track.x, top + 22), style).draw(canvas);
+        // Truncate long values (e.g. palette names from the card) to the slot width.
+        let max_chars = (track.w as usize + 8) / 6;
+        let text: String = format!("{} {}", param.label, param.display(value)).chars().take(max_chars).collect();
+        let _ = Text::new(&text, Point::new(track.x, top + 22), style).draw(canvas);
         let _ = track.into_styled(PrimitiveStyle::with_fill(OUTLINE)).draw(canvas);
         // Fill from the neutral point (0, or the minimum for all-positive ranges) to the value.
         let x_at = |v: i32| track.x + (param.fraction(v) * track.w as f32) as i32;
@@ -232,12 +249,12 @@ pub fn draw_bottom_bar(
     }
 }
 
-/// Number of sliders that fit in the bottom bar.
-pub const SLIDER_SLOTS: usize = 3;
+/// Most sliders the bottom bar shows; a group's sliders share its width evenly.
+const MAX_SLIDERS: usize = 4;
 
-/// The visible track of slider slot `i`.
-fn slider_track(i: usize) -> SliderTrack {
-    let slot_w = (i32::from(BOTTOM_BAR.w) - PROFILE_NAME_W) / SLIDER_SLOTS as i32;
+/// The visible track of slider slot `i` of `slots`.
+fn slider_track(i: usize, slots: usize) -> SliderTrack {
+    let slot_w = (i32::from(BOTTOM_BAR.w) - PROFILE_NAME_W) / slots.max(1) as i32;
     let x = i32::from(BOTTOM_BAR.x) + PROFILE_NAME_W + slot_w * i as i32 + 8;
     SliderTrack { x, y: i32::from(BOTTOM_BAR.y) + 36, w: (slot_w - 16) as u32, h: 6 }
 }
@@ -256,22 +273,28 @@ impl SliderTrack {
     }
 }
 
+/// Whether (`x`, `y`) is on the profile name/size area of the bottom bar.
+pub fn size_hit(x: u16, y: u16) -> bool {
+    BOTTOM_BAR.contains(x, y) && i32::from(x) < i32::from(BOTTOM_BAR.x) + PROFILE_NAME_W
+}
+
 /// Slider slot under a touch at (`x`, `y`), if any. The whole slot column of the
 /// bottom bar (label and track) counts, so it's easy to grab.
 pub fn slider_hit(x: u16, y: u16, group_len: usize) -> Option<usize> {
     if !BOTTOM_BAR.contains(x, y) {
         return None;
     }
-    (0..group_len.min(SLIDER_SLOTS)).find(|&i| {
-        let t = slider_track(i);
+    let slots = group_len.min(MAX_SLIDERS);
+    (0..slots).find(|&i| {
+        let t = slider_track(i, slots);
         (t.x - 8..t.x + t.w as i32 + 8).contains(&i32::from(x))
     })
 }
 
 /// Position of screen `x` along slider `i`'s track, 0.0..=1.0 (clamped, so dragging
 /// past either end pins the value).
-pub fn slider_fraction(i: usize, x: u16) -> f32 {
-    let t = slider_track(i);
+pub fn slider_fraction(i: usize, group_len: usize, x: u16) -> f32 {
+    let t = slider_track(i, group_len.min(MAX_SLIDERS));
     ((i32::from(x) - t.x) as f32 / t.w as f32).clamp(0.0, 1.0)
 }
 

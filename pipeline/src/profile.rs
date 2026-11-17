@@ -30,9 +30,34 @@ pub struct ColorAdjust {
 pub struct Quantize {
     pub method: Dither,
     pub palette: Palette,
+    /// How pixels are matched to palette colours. Ignored by `Off`.
+    pub mapping: Mapping,
     /// Effect strength, 0..=100. Ordered: pattern amplitude. Error diffusion: share of
     /// the error passed on. Ignored by `Off` and `Nearest`.
     pub amount: u8,
+}
+
+/// How pixel colours are matched to palette colours.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mapping {
+    /// The palette colour closest to the pixel's own colour. Faithful, but palette
+    /// colours unlike anything in the photo go unused.
+    Colour,
+    /// By brightness only: the palette is sorted dark to light and spread across the
+    /// photo's tones (a gradient map), so every colour is used.
+    Tone,
+}
+
+impl Mapping {
+    /// All mappings, in UI order.
+    pub const ALL: [Mapping; 2] = [Mapping::Colour, Mapping::Tone];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Mapping::Colour => "Colour",
+            Mapping::Tone => "Tone",
+        }
+    }
 }
 
 /// How pixels are mapped onto the palette.
@@ -123,65 +148,111 @@ pub struct Palette {
     pub colors: Vec<Rgb>,
 }
 
+/// Built-in palettes, in UI order: (name, colours).
+const BUILTINS: &[(&str, &[Rgb])] = &[
+    ("Mono", &[[0, 0, 0], [255, 255, 255]]),
+    // Four evenly spaced greys.
+    ("Grey4", &[[0, 0, 0], [85, 85, 85], [170, 170, 170], [255, 255, 255]]),
+    // Four shades of green, like an early handheld LCD.
+    ("Green4", &[[15, 56, 15], [48, 98, 48], [139, 172, 15], [155, 188, 15]]),
+    // Warm brown-to-cream ramp.
+    ("Sepia4", &[[38, 22, 12], [112, 72, 44], [190, 146, 98], [244, 226, 196]]),
+    // Black, cyan, magenta, white: a loud early-PC look.
+    ("CMW", &[[0, 0, 0], [85, 255, 255], [255, 85, 255], [255, 255, 255]]),
+    // Every corner of the RGB cube: black, primaries, secondaries, white.
+    (
+        "RGB8",
+        &[[0, 0, 0], [0, 0, 255], [0, 255, 0], [0, 255, 255], [255, 0, 0], [255, 0, 255], [255, 255, 0], [255, 255, 255]],
+    ),
+    // Manga page: ink, screentone grey, off-white paper. Best with Bayer (reads as tone dots).
+    ("Ink", &[[20, 18, 24], [120, 118, 124], [242, 238, 226]]),
+    // Two-ink print: fluoro pink and blue on cream, navy where they overlap.
+    ("Riso", &[[30, 28, 60], [0, 120, 191], [255, 72, 140], [245, 238, 220]]),
+    // Night-city synthwave: deep purple, violet, hot pink, cyan, warm white.
+    ("Neon", &[[20, 12, 40], [120, 40, 140], [255, 60, 160], [60, 230, 230], [255, 240, 200]]),
+    // The project's namesake orange-red, with a dark plum and cream.
+    ("Nacarat", &[[24, 10, 16], [140, 30, 40], [255, 108, 82], [255, 230, 196]]),
+    // General pixel-art set: greys, warm and cool ramps, skin, greens.
+    (
+        "Pixel16",
+        &[
+            [16, 14, 22],
+            [62, 58, 78],
+            [128, 124, 140],
+            [222, 220, 226],
+            [96, 40, 48],
+            [196, 52, 52],
+            [244, 140, 64],
+            [252, 220, 96],
+            [124, 76, 44],
+            [228, 176, 140],
+            [40, 92, 56],
+            [104, 176, 72],
+            [36, 52, 112],
+            [64, 120, 208],
+            [120, 208, 232],
+            [255, 255, 248],
+        ],
+    ),
+];
+
 impl Palette {
-    fn new(name: &str, colors: &[Rgb]) -> Self {
-        Self { name: name.into(), colors: colors.to_vec() }
-    }
+    /// Number of built-in palettes.
+    pub const BUILTIN_COUNT: usize = BUILTINS.len();
 
-    pub fn mono() -> Self {
-        Self::new("Mono", &[[0, 0, 0], [255, 255, 255]])
-    }
-
-    /// Four evenly spaced greys.
-    pub fn grey4() -> Self {
-        Self::new("Grey4", &[[0, 0, 0], [85, 85, 85], [170, 170, 170], [255, 255, 255]])
-    }
-
-    /// Four shades of green, like an early handheld LCD.
-    pub fn four_green() -> Self {
-        Self::new("Green4", &[[15, 56, 15], [48, 98, 48], [139, 172, 15], [155, 188, 15]])
-    }
-
-    /// Warm brown-to-cream ramp.
-    pub fn sepia4() -> Self {
-        Self::new("Sepia4", &[[38, 22, 12], [112, 72, 44], [190, 146, 98], [244, 226, 196]])
-    }
-
-    /// Black, cyan, magenta, white: a loud early-PC look.
-    pub fn cyan_magenta() -> Self {
-        Self::new("CMW", &[[0, 0, 0], [85, 255, 255], [255, 85, 255], [255, 255, 255]])
-    }
-
-    /// Every corner of the RGB cube: black, white, primaries, secondaries.
-    pub fn rgb_cube() -> Self {
-        let mut colors = Vec::with_capacity(8);
-        for r in [0, 255] {
-            for g in [0, 255] {
-                for b in [0, 255] {
-                    colors.push([r, g, b]);
-                }
-            }
-        }
-        Self { name: "RGB8".into(), colors }
+    /// Built-in palette by name. Panics on an unknown name (built-ins are fixed).
+    pub fn builtin(name: &str) -> Self {
+        let (name, colors) = BUILTINS.iter().find(|(n, _)| *n == name).expect("unknown built-in palette");
+        Self { name: (*name).into(), colors: colors.to_vec() }
     }
 
     /// All built-in palettes, in UI order.
     pub fn builtins() -> Vec<Palette> {
-        vec![
-            Self::mono(),
-            Self::grey4(),
-            Self::four_green(),
-            Self::sepia4(),
-            Self::cyan_magenta(),
-            Self::rgb_cube(),
-        ]
+        BUILTINS.iter().map(|(n, c)| Self { name: (*n).into(), colors: c.to_vec() }).collect()
+    }
+
+    pub fn mono() -> Self {
+        Self::builtin("Mono")
+    }
+
+    pub fn grey4() -> Self {
+        Self::builtin("Grey4")
+    }
+
+    pub fn four_green() -> Self {
+        Self::builtin("Green4")
+    }
+
+    pub fn sepia4() -> Self {
+        Self::builtin("Sepia4")
+    }
+
+    pub fn rgb_cube() -> Self {
+        Self::builtin("RGB8")
+    }
+}
+
+impl OutputSize {
+    /// Sizes the resolution control steps through. All 4:3 (the camera's shape);
+    /// 960x720 is the largest the sensor gives in landscape.
+    pub const CHOICES: [OutputSize; 4] = [
+        OutputSize { width: 160, height: 120 },
+        OutputSize { width: 320, height: 240 },
+        OutputSize { width: 640, height: 480 },
+        OutputSize { width: 960, height: 720 },
+    ];
+
+    /// The next larger choice, wrapping to the smallest after the largest.
+    pub fn next(self) -> OutputSize {
+        let pixels = |s: &OutputSize| s.width * s.height;
+        Self::CHOICES.iter().copied().find(|c| pixels(c) > pixels(&self)).unwrap_or(Self::CHOICES[0])
     }
 }
 
 impl Profile {
     /// Built-in profiles.
     pub fn presets() -> Vec<Profile> {
-        let quantize = |method, palette, amount| Quantize { method, palette, amount };
+        let quantize = |method, palette, amount| Quantize { method, palette, mapping: Mapping::Colour, amount };
         vec![
             Profile {
                 name: "Mono Bayer".into(),
@@ -215,5 +286,29 @@ impl Profile {
                 quantize: quantize(Dither::Off, Palette::rgb_cube(), 50),
             },
         ]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn output_size_cycles_through_choices() {
+        let mut size = OutputSize { width: 128, height: 112 }; // off-list (Pocket)
+        let mut seen = Vec::new();
+        for _ in 0..OutputSize::CHOICES.len() {
+            size = size.next();
+            seen.push(size);
+        }
+        assert_eq!(seen, OutputSize::CHOICES);
+        assert_eq!(size.next(), OutputSize::CHOICES[0], "wraps after the largest");
+    }
+
+    #[test]
+    fn builtin_palettes_fit_indexed_png() {
+        for p in Palette::builtins() {
+            assert!((2..=256).contains(&p.colors.len()), "{}", p.name);
+        }
     }
 }
