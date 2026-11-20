@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use crate::image::{Image, Rgb};
+use crate::image::Rgb;
 use crate::profile::{Bayer, Dither, Mapping, Palette, Quantize};
 
 /// A [`Quantize`] setting prepared for use (tables precomputed).
@@ -69,20 +69,28 @@ impl QuantizeStage {
         }
     }
 
-    pub fn apply(&self, image: &mut Image) {
+    /// Whether a band's result depends on the rows above it (error diffusion carries
+    /// error downward), so bands need lead-in rows to match a whole-image run.
+    pub fn carries_error(&self) -> bool {
+        matches!(self, Self::Diffusion { .. })
+    }
+
+    /// Quantises `pixels` (whole rows of `width`, starting at image row `first_row`).
+    /// `lead_in` holds the rows just above, for error diffusion to run over first so
+    /// the band starts with realistic carried-in error; they're overwritten.
+    pub fn apply(&self, width: usize, first_row: usize, lead_in: &mut [Rgb], pixels: &mut [Rgb]) {
         match self {
             Self::Off => {}
             Self::Nearest { lut } => {
-                for px in image.pixels_mut() {
+                for px in pixels {
                     *px = lut.nearest(*px);
                 }
             }
             Self::Ordered { lut, size, bias } => {
                 // Matrix sizes are powers of two, so wrap with a mask (no division).
                 let mask = size - 1;
-                let w = image.width() as usize;
-                for (y, row) in image.pixels_mut().chunks_exact_mut(w).enumerate() {
-                    let bias_row = &bias[(y & mask) * size..][..*size];
+                for (y, row) in pixels.chunks_exact_mut(width).enumerate() {
+                    let bias_row = &bias[((first_row + y) & mask) * size..][..*size];
                     for (x, px) in row.iter_mut().enumerate() {
                         let b = bias_row[x & mask];
                         let biased = px.map(|c| (i16::from(c) + b).clamp(0, 255) as u8);
@@ -90,39 +98,61 @@ impl QuantizeStage {
                     }
                 }
             }
-            Self::Diffusion { lut, taps, divisor, amount } => diffuse(image, lut, taps, *divisor, *amount),
+            Self::Diffusion { lut, taps, divisor, amount } => {
+                let mut diffuser = Diffuser::new(lut, taps, *divisor, *amount, width);
+                let lead_rows = lead_in.len() / width;
+                let rows = lead_in.chunks_exact_mut(width).chain(pixels.chunks_exact_mut(width));
+                for (y, row) in (first_row - lead_rows..).zip(rows) {
+                    diffuser.row(row, y);
+                }
+            }
         }
     }
 }
 
 /// Error diffusion with a serpentine scan (alternate rows run right-to-left, with the
-/// kernel mirrored) to avoid directional streaks.
-fn diffuse(image: &mut Image, lut: &PaletteLut, taps: &[(i8, u8, u8)], divisor: i32, amount: i32) {
-    const PAD: usize = 2; // kernels reach at most 2 pixels sideways
-    let w = image.width() as usize;
-    // Accumulated error for the current row and the next two (kernels reach dy <= 2),
-    // padded so taps past the edges land harmlessly.
-    let mut rows = [(); 3].map(|_| vec![[0i32; 3]; w + 2 * PAD]);
-    for (y, row) in image.pixels_mut().chunks_exact_mut(w).enumerate() {
+/// kernel mirrored) to avoid directional streaks. Fed one row at a time, top to bottom.
+struct Diffuser<'a> {
+    lut: &'a PaletteLut,
+    taps: &'a [(i8, u8, u8)],
+    divisor: i32,
+    amount: i32,
+    /// Accumulated error for the current row and the next two (kernels reach dy <= 2),
+    /// padded so taps past the edges land harmlessly.
+    rows: [Vec<[i32; 3]>; 3],
+}
+
+impl<'a> Diffuser<'a> {
+    /// Kernels reach at most 2 pixels sideways.
+    const PAD: usize = 2;
+
+    fn new(lut: &'a PaletteLut, taps: &'a [(i8, u8, u8)], divisor: i32, amount: i32, width: usize) -> Self {
+        let rows = [(); 3].map(|_| vec![[0i32; 3]; width + 2 * Self::PAD]);
+        Self { lut, taps, divisor, amount, rows }
+    }
+
+    /// Quantises image row `y` in place, spreading its error to the rows below.
+    fn row(&mut self, row: &mut [Rgb], y: usize) {
+        let (w, pad) = (row.len(), Self::PAD);
         let forward = y % 2 == 0;
         for i in 0..w {
             let x = if forward { i } else { w - 1 - i };
-            let err_in = rows[0][x + PAD];
+            let err_in = self.rows[0][x + pad];
             let wanted: [i32; 3] = std::array::from_fn(|c| (i32::from(row[x][c]) + err_in[c]).clamp(0, 255));
-            let got = lut.nearest(wanted.map(|v| v as u8));
+            let got = self.lut.nearest(wanted.map(|v| v as u8));
             row[x] = got;
-            let err: [i32; 3] = std::array::from_fn(|c| (wanted[c] - i32::from(got[c])) * amount / 100);
-            for &(dx, dy, weight) in taps {
+            let err: [i32; 3] = std::array::from_fn(|c| (wanted[c] - i32::from(got[c])) * self.amount / 100);
+            for &(dx, dy, weight) in self.taps {
                 let dx = if forward { isize::from(dx) } else { -isize::from(dx) };
-                let tx = (x + PAD).wrapping_add_signed(dx);
-                let cell = &mut rows[usize::from(dy)][tx];
+                let tx = (x + pad).wrapping_add_signed(dx);
+                let cell = &mut self.rows[usize::from(dy)][tx];
                 for c in 0..3 {
-                    cell[c] += err[c] * i32::from(weight) / divisor;
+                    cell[c] += err[c] * i32::from(weight) / self.divisor;
                 }
             }
         }
-        rows.rotate_left(1);
-        rows[2].fill([0; 3]);
+        self.rows.rotate_left(1);
+        self.rows[2].fill([0; 3]);
     }
 }
 
@@ -182,6 +212,7 @@ fn bayer(matrix: Bayer) -> Vec<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::image::Image;
     use crate::profile::Kernel;
 
     fn q(method: Dither, palette: Palette, amount: u8) -> Quantize {
@@ -189,7 +220,8 @@ mod tests {
     }
 
     fn run(quantize: &Quantize, img: &mut Image) {
-        QuantizeStage::new(quantize, None).apply(img);
+        let w = img.width() as usize;
+        QuantizeStage::new(quantize, None).apply(w, 0, &mut [], img.pixels_mut());
     }
 
     fn white_share(img: &Image) -> f32 {

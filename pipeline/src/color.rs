@@ -1,3 +1,5 @@
+use crate::image::Rgb;
+#[cfg(test)]
 use crate::image::Image;
 use crate::profile::ColorAdjust;
 
@@ -23,12 +25,12 @@ impl ColorStage {
         Self { lut, saturation: 100 + i32::from(adjust.saturation), identity: *adjust == ColorAdjust::default() }
     }
 
-    pub fn apply(&self, image: &mut Image) {
+    pub fn apply(&self, pixels: &mut [Rgb]) {
         if self.identity {
             return;
         }
         let s = self.saturation;
-        for px in image.pixels_mut() {
+        for px in pixels {
             let [r, g, b] = px.map(|c| i32::from(self.lut[usize::from(c)]));
             if s == 100 {
                 *px = [r as u8, g as u8, b as u8];
@@ -47,7 +49,7 @@ mod tests {
 
     fn run(adjust: ColorAdjust, px: [u8; 3]) -> [u8; 3] {
         let mut img = Image::from_pixels(1, 1, vec![px]);
-        ColorStage::new(&adjust).apply(&mut img);
+        ColorStage::new(&adjust).apply(img.pixels_mut());
         img.pixels()[0]
     }
 

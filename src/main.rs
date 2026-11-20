@@ -14,12 +14,14 @@ mod viewfinder;
 use std::error::Error;
 use std::time::{Duration, Instant};
 
+use esp_idf_svc::hal::cpu::Core;
 use esp_idf_svc::hal::peripherals::Peripherals;
+use esp_idf_svc::hal::task::thread::ThreadSpawnConfiguration;
 use esp_idf_svc::sys::EspError;
 
 use camera::Camera;
 use display::{Display, DisplayPins, Orientation, Rgb565};
-use nacarat_pipeline::{params, Image, Param, Pipeline, Profile};
+use nacarat_pipeline::{params, Helpers, Image, Param, Pipeline, Profile};
 use i2c::I2cBus;
 use touch::Touch;
 use scaler::{FrameBuffer, Rotation, Scaler, Transform};
@@ -27,7 +29,7 @@ use input::Input;
 use shutter::{Button, Shutter};
 use storage::Storage;
 use ui::Canvas;
-use viewfinder::Viewfinder;
+use viewfinder::{StepTimes, Viewfinder};
 
 /// Maps the sensor's image onto the landscape display. The OV5647 is mounted 90° off
 /// from the panel on this board. No mirror: the camera faces away from the viewer
@@ -121,6 +123,11 @@ fn main() -> Result<(), Box<dyn Error>> {
     let logo = ui::logo();
     let mut status: Option<([String; 2], Instant)> = None;
     let inputs = input::spawn(touch, shutter)?;
+    // Image processing is split between this thread (core 0) and a helper pinned to
+    // core 1, started once and reused for every frame.
+    ThreadSpawnConfiguration { pin_to_core: Some(Core::Core1), ..Default::default() }.set()?;
+    let helpers = Helpers::spawn(1)?;
+    ThreadSpawnConfiguration::default().set()?;
     let mut dragging: Option<usize> = None;
     let mut press_start = Instant::now();
     // Slider and release time of the last short tap, for double-tap detection.
@@ -211,7 +218,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                 Button::Boot => "BOOT",
                 Button::Power => "PWR",
             };
-            match take_photo(&mut camera, &mut scaler, &pipeline, storage.as_mut()) {
+            match take_photo(&mut camera, &mut scaler, &pipeline, &helpers, storage.as_mut()) {
                 Ok(path) => {
                     log::info!("{label}: saved {} in {} ms", path.display(), start.elapsed().as_millis());
                     let name = path.file_stem().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
@@ -227,16 +234,12 @@ fn main() -> Result<(), Box<dyn Error>> {
             canvas.flush(&mut display, ui::BOTTOM_BAR)?;
         }
 
-        let t0 = Instant::now();
-        let frame = camera.capture()?;
-        let t1 = Instant::now();
-        viewfinder.scale(&mut scaler, frame.bytes(), frame.width(), frame.height(), VIEW_TRANSFORM)?;
-        drop(frame); // hand the buffer back to the camera as soon as possible
-        let t2 = Instant::now();
-        viewfinder.process(&pipeline);
-        let t3 = Instant::now();
-        viewfinder.draw(&mut display)?;
-        stats.record([t1 - t0, t2 - t1, t3 - t2, t3.elapsed()]);
+        let step = viewfinder.step(&pipeline, &helpers, &mut display, |buf| {
+            let frame = camera.capture()?;
+            scaler.cover(frame.bytes(), frame.width(), frame.height(), buf, VIEW_TRANSFORM)?;
+            Ok(())
+        })?;
+        stats.record(&step);
     }
 }
 
@@ -245,6 +248,7 @@ fn take_photo(
     camera: &mut Camera,
     scaler: &mut Scaler,
     pipeline: &Pipeline,
+    helpers: &Helpers,
     storage: Option<&mut Storage>,
 ) -> Result<std::path::PathBuf, Box<dyn Error>> {
     let storage = storage.ok_or("no microSD card")?;
@@ -254,8 +258,7 @@ fn take_photo(
     scaler.cover(frame.bytes(), frame.width(), frame.height(), &mut scaled, VIEW_TRANSFORM)?;
     drop(frame);
     let mut image = Image::new(out.width, out.height);
-    image.load_rgb565(&scaled);
-    pipeline.process(&mut image);
+    pipeline.process_rgb565(&scaled, &mut image, helpers);
     Ok(storage.save_photo(&image, pipeline.profile())?)
 }
 
@@ -288,29 +291,34 @@ fn edit(profile: &mut Profile, pipeline: &mut Pipeline, param: &Param, value: i3
 struct Stats {
     since: Instant,
     frames: u32,
-    /// Accumulated time per stage: wait for frame, PPA scale, pipeline, draw.
-    stages: [Duration; 4],
+    /// Accumulated: draw + next frame, this core's band, the helper's band.
+    times: [Duration; 3],
+    /// Accumulated share of rows processed on this core.
+    share: f32,
 }
 
 impl Default for Stats {
     fn default() -> Self {
-        Self { since: Instant::now(), frames: 0, stages: [Duration::ZERO; 4] }
+        Self { since: Instant::now(), frames: 0, times: [Duration::ZERO; 3], share: 0.0 }
     }
 }
 
 impl Stats {
-    fn record(&mut self, stages: [Duration; 4]) {
+    fn record(&mut self, step: &StepTimes) {
         self.frames += 1;
-        for (total, d) in self.stages.iter_mut().zip(stages) {
+        let split = &step.split;
+        for (total, d) in self.times.iter_mut().zip([split.alongside, split.top, split.helper]) {
             *total += d;
         }
+        self.share += step.top_rows as f32 / step.height.max(1) as f32;
         let elapsed = self.since.elapsed();
         if elapsed >= STATS_INTERVAL {
-            let [wait, scale, process, draw] =
-                self.stages.map(|d| d.as_secs_f32() * 1000.0 / self.frames as f32);
+            let n = self.frames as f32;
+            let [alongside, here, helper] = self.times.map(|d| d.as_secs_f32() * 1000.0 / n);
             log::info!(
-                "viewfinder: {:.1} fps | wait {wait:.1} ms, scale {scale:.1} ms, pipeline {process:.1} ms, draw {draw:.1} ms",
-                self.frames as f32 / elapsed.as_secs_f32(),
+                "viewfinder: {:.1} fps | draw + next frame {alongside:.1} ms, then {here:.1} ms on {:.0}% of rows; helper {helper:.1} ms",
+                n / elapsed.as_secs_f32(),
+                self.share * 100.0 / n,
             );
             *self = Self::default();
         }

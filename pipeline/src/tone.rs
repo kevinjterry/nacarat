@@ -3,7 +3,7 @@
 //! snaps (and dithers) between neighbouring ramp colours, so every palette colour
 //! gets used no matter how far it is from the photo's own colours.
 
-use crate::image::{Image, Rgb};
+use crate::image::Rgb;
 use crate::profile::Palette;
 
 pub(crate) struct ToneStage {
@@ -29,8 +29,8 @@ impl ToneStage {
         Self { ramp }
     }
 
-    pub fn apply(&self, image: &mut Image) {
-        for px in image.pixels_mut() {
+    pub fn apply(&self, pixels: &mut [Rgb]) {
+        for px in pixels {
             *px = self.ramp[usize::from(luma(*px))];
         }
     }

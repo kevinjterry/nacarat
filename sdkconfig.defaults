@@ -39,3 +39,8 @@ CONFIG_I2C_SKIP_LEGACY_CONFLICT_CHECK=y
 
 # microSD: long file names (IMG_0001.png, NACARAT/), allocated on the heap.
 CONFIG_FATFS_LFN_HEAP=y
+
+# Allocations up to 64 KiB come from internal RAM (falling back to PSRAM when full),
+# so the pipeline's 64 KiB palette lookup table isn't fetched from slow PSRAM on every
+# pixel by both cores at once.
+CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=65536
