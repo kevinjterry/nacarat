@@ -18,6 +18,7 @@ mod helpers;
 mod image;
 pub mod params;
 pub mod palettes;
+mod pattern;
 mod profile;
 mod quantize;
 mod tone;

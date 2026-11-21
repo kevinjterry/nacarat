@@ -137,9 +137,10 @@ pub const EFFECT: &[Param] = &[
         max: || 100,
         default: 50,
         options: Vec::new,
-        // Only ordered and diffusion dithers have a strength.
+        // Only ordered, diffusion and pattern dithers have a strength. (For patterns
+        // it's how much blending is patterned rather than snapped to flat colour.)
         get: |p| match p.quantize.method {
-            Dither::Ordered(_) | Dither::Diffusion(_) => Some(p.quantize.amount.into()),
+            Dither::Ordered(_) | Dither::Diffusion(_) | Dither::Pattern(_) => Some(p.quantize.amount.into()),
             Dither::Off | Dither::Nearest => None,
         },
         set: |p, v| p.quantize.amount = v as u8,

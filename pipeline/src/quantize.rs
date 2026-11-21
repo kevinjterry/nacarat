@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use crate::image::Rgb;
+use crate::pattern::{ratio_map, PatternLut, STEPS};
 use crate::profile::{Bayer, Dither, Mapping, Palette, Quantize};
 
 /// A [`Quantize`] setting prepared for use (tables precomputed).
@@ -13,6 +14,15 @@ pub(crate) enum QuantizeStage {
         lut: Arc<PaletteLut>,
         size: usize,
         bias: Vec<i16>,
+    },
+    Pattern {
+        lut: Arc<PatternLut>,
+        size: usize,
+        /// Per matrix position, the share (0..=255) above which the second colour of
+        /// the pair shows.
+        thresholds: Vec<u8>,
+        /// Stored ratio -> share, shaped by the amount.
+        ratios: [u8; STEPS as usize + 1],
     },
     Diffusion {
         lut: Arc<PaletteLut>,
@@ -59,12 +69,21 @@ impl QuantizeStage {
                 let (taps, divisor) = kernel.taps();
                 Self::Diffusion { lut: lut(), taps, divisor: divisor.into(), amount }
             }
+            Dither::Pattern(matrix) => {
+                let lut = match previous {
+                    Some(Self::Pattern { lut, .. }) if lut.colors == q.palette.colors => lut.clone(),
+                    _ => Arc::new(PatternLut::new(&q.palette)),
+                };
+                let n = (matrix.size() * matrix.size()) as u32;
+                let thresholds = bayer(matrix).into_iter().map(|m| ((2 * m + 1) * 255 / (2 * n)) as u8).collect();
+                Self::Pattern { lut, size: matrix.size(), thresholds, ratios: ratio_map(q.amount) }
+            }
         }
     }
 
     fn lut(&self) -> Option<&Arc<PaletteLut>> {
         match self {
-            Self::Off => None,
+            Self::Off | Self::Pattern { .. } => None,
             Self::Nearest { lut } | Self::Ordered { lut, .. } | Self::Diffusion { lut, .. } => Some(lut),
         }
     }
@@ -95,6 +114,17 @@ impl QuantizeStage {
                         let b = bias_row[x & mask];
                         let biased = px.map(|c| (i16::from(c) + b).clamp(0, 255) as u8);
                         *px = lut.nearest(biased);
+                    }
+                }
+            }
+            Self::Pattern { lut, size, thresholds, ratios } => {
+                let mask = size - 1;
+                for (y, row) in pixels.chunks_exact_mut(width).enumerate() {
+                    let row_thresholds = &thresholds[((first_row + y) & mask) * size..][..*size];
+                    for (x, px) in row.iter_mut().enumerate() {
+                        let [a, b, r] = lut.mix(*px);
+                        let pick = if ratios[usize::from(r)] > row_thresholds[x & mask] { b } else { a };
+                        *px = lut.colors[usize::from(pick)];
                     }
                 }
             }

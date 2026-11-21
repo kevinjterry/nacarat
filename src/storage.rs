@@ -82,7 +82,7 @@ impl Storage {
             Dither::Off => None,
             _ => Some(profile.quantize.palette.colors.as_slice()),
         };
-        write_png(&path, image, palette)?;
+        write_png(&path, image, palette, profile.output.save_scale())?;
         self.next_number += 1;
         Ok(path)
     }
@@ -108,28 +108,45 @@ fn next_free_number(dir: &Path) -> u32 {
         .map_or(1, |n| n + 1)
 }
 
-fn write_png(path: &Path, image: &Image, palette: Option<&[[u8; 3]]>) -> std::io::Result<()> {
+/// Writes `image` enlarged `scale` times, each pixel a solid block. (The enlarged
+/// data, up to ~2 MB, goes in PSRAM; png's streaming writer needs more stack than the
+/// main task has.)
+fn write_png(path: &Path, image: &Image, palette: Option<&[[u8; 3]]>, scale: u32) -> std::io::Result<()> {
     let file = BufWriter::with_capacity(16 * 1024, File::create(path)?);
-    let mut encoder = png::Encoder::new(file, image.width(), image.height());
+    let mut encoder = png::Encoder::new(file, image.width() * scale, image.height() * scale);
     encoder.set_compression(png::Compression::Fast);
-    let data: Vec<u8> = match palette {
-        // Every pixel is a palette colour after quantisation; store indices.
-        Some(colors) if colors.len() <= 256 => {
+    encoder.set_depth(png::BitDepth::Eight);
+    // Every pixel is a palette colour after quantisation; store indices.
+    let palette = palette.filter(|colors| colors.len() <= 256);
+    let channels = match palette {
+        Some(colors) => {
             encoder.set_color(png::ColorType::Indexed);
-            encoder.set_depth(png::BitDepth::Eight);
             encoder.set_palette(colors.iter().flatten().copied().collect::<Vec<u8>>());
-            image
-                .pixels()
-                .iter()
-                .map(|px| colors.iter().position(|c| c == px).unwrap_or(0) as u8)
-                .collect()
+            1
         }
-        _ => {
+        None => {
             encoder.set_color(png::ColorType::Rgb);
-            encoder.set_depth(png::BitDepth::Eight);
-            image.pixels().iter().flatten().copied().collect()
+            3
         }
     };
+    let scale = scale as usize;
+    let out_row = image.width() as usize * scale * channels;
+    let mut data = Vec::with_capacity(out_row * image.height() as usize * scale);
+    for src in image.pixels().chunks_exact(image.width() as usize) {
+        let start = data.len();
+        for px in src {
+            match palette {
+                Some(colors) => {
+                    let index = colors.iter().position(|c| c == px).unwrap_or(0) as u8;
+                    data.extend(std::iter::repeat_n(index, scale));
+                }
+                None => (0..scale).for_each(|_| data.extend_from_slice(px)),
+            }
+        }
+        for _ in 1..scale {
+            data.extend_from_within(start..start + out_row);
+        }
+    }
     let mut writer = encoder.write_header().map_err(std::io::Error::other)?;
     writer.write_image_data(&data).map_err(std::io::Error::other)?;
     writer.finish().map_err(std::io::Error::other)

@@ -271,7 +271,7 @@ fn activate(
     canvas: &Canvas,
     display: &mut Display,
 ) -> Result<(), EspError> {
-    pipeline.set_profile(profile.clone());
+    timed_set_profile(pipeline, profile.clone());
     *viewfinder = Viewfinder::new(profile.output)?;
     log::info!("Profile: {} {}x{} (preview {})", profile.name, profile.output.width, profile.output.height, viewfinder.describe());
     canvas.flush(display, ui::VIEWFINDER)
@@ -282,9 +282,19 @@ fn activate(
 fn edit(profile: &mut Profile, pipeline: &mut Pipeline, param: &Param, value: i32) -> bool {
     let changed = param.set(profile, value);
     if changed {
-        pipeline.set_profile(profile.clone());
+        timed_set_profile(pipeline, profile.clone());
     }
     changed
+}
+
+/// Applies `profile`, logging when that's slow (e.g. building a palette table).
+fn timed_set_profile(pipeline: &mut Pipeline, profile: Profile) {
+    let start = Instant::now();
+    pipeline.set_profile(profile);
+    let took = start.elapsed();
+    if took >= Duration::from_millis(20) {
+        log::info!("profile update took {} ms", took.as_millis());
+    }
 }
 
 /// Rolling viewfinder timing, logged every [`STATS_INTERVAL`].

@@ -71,13 +71,18 @@ pub enum Dither {
     Ordered(Bayer),
     /// Error diffusion: organic, grain-like texture.
     Diffusion(Kernel),
+    /// Two-colour pattern dithering: flat colour areas with clean patterns only where
+    /// colours meet (the pixel-art look).
+    Pattern(Bayer),
 }
 
 impl Dither {
     /// All methods, in UI order.
-    pub const ALL: [Dither; 8] = [
+    pub const ALL: [Dither; 10] = [
         Dither::Off,
         Dither::Nearest,
+        Dither::Pattern(Bayer::X2),
+        Dither::Pattern(Bayer::X4),
         Dither::Ordered(Bayer::X2),
         Dither::Ordered(Bayer::X4),
         Dither::Ordered(Bayer::X8),
@@ -97,6 +102,9 @@ impl Dither {
             Dither::Diffusion(Kernel::FloydSteinberg) => "Floyd",
             Dither::Diffusion(Kernel::Atkinson) => "Atkinson",
             Dither::Diffusion(Kernel::SierraLite) => "Sierra",
+            Dither::Pattern(Bayer::X2) => "Pattern2",
+            Dither::Pattern(Bayer::X4) => "Pattern4",
+            Dither::Pattern(Bayer::X8) => "Pattern8",
         }
     }
 }
@@ -194,6 +202,21 @@ const BUILTINS: &[(&str, &[Rgb])] = &[
             [255, 255, 248],
         ],
     ),
+    // Dusk: cool and warm ramps sharing a plum shadow and a cream highlight, so
+    // pattern dithering keeps warm subjects warm on cool backgrounds.
+    (
+        "Dusk",
+        &[
+            [54, 45, 58],    // plum
+            [57, 78, 91],    // slate
+            [95, 129, 132],  // teal
+            [159, 182, 169], // sage
+            [237, 223, 189], // cream
+            [235, 186, 103], // yellow
+            [193, 114, 74],  // orange
+            [139, 62, 61],   // rust
+        ],
+    ),
 ];
 
 impl Palette {
@@ -233,14 +256,24 @@ impl Palette {
 }
 
 impl OutputSize {
-    /// Sizes the resolution control steps through. All 4:3 (the camera's shape);
-    /// 960x720 is the largest the sensor gives in landscape.
-    pub const CHOICES: [OutputSize; 4] = [
+    /// Sizes the resolution control steps through. All 4:3 (the camera's shape), and
+    /// small on purpose: the look comes from visible pixels. Each previews at about
+    /// 320x240 on screen (3x, 2x, 1x), so only the pixel size changes.
+    pub const CHOICES: [OutputSize; 3] = [
+        OutputSize { width: 108, height: 81 },
         OutputSize { width: 160, height: 120 },
         OutputSize { width: 320, height: 240 },
-        OutputSize { width: 640, height: 480 },
-        OutputSize { width: 960, height: 720 },
     ];
+
+    /// Approximate width of saved photos (see [`save_scale`](Self::save_scale)).
+    pub const SAVE_WIDTH: u32 = 960;
+
+    /// Whole-number factor photos are enlarged by when saved, with hard pixel edges,
+    /// so they come out about [`SAVE_WIDTH`](Self::SAVE_WIDTH) wide and viewers can't
+    /// blur the pixels.
+    pub fn save_scale(self) -> u32 {
+        ((Self::SAVE_WIDTH + self.width / 2) / self.width.max(1)).max(1)
+    }
 
     /// The next larger choice, wrapping to the smallest after the largest.
     pub fn next(self) -> OutputSize {
@@ -274,14 +307,19 @@ impl Profile {
             },
             Profile {
                 name: "Pocket".into(),
-                // Small enough to preview at exactly 2x in the 416x256 viewfinder.
-                output: OutputSize { width: 128, height: 112 },
+                output: OutputSize { width: 108, height: 81 },
                 color: ColorAdjust { contrast: 30, ..Default::default() },
                 quantize: quantize(Dither::Ordered(Bayer::X4), Palette::four_green(), 25),
             },
             Profile {
+                name: "Dusk".into(),
+                output: OutputSize { width: 108, height: 81 },
+                color: ColorAdjust { contrast: 30, ..Default::default() },
+                quantize: quantize(Dither::Pattern(Bayer::X4), Palette::builtin("Dusk"), 70),
+            },
+            Profile {
                 name: "Natural".into(),
-                output: OutputSize { width: 640, height: 480 },
+                output: OutputSize { width: 320, height: 240 },
                 color: ColorAdjust::default(),
                 quantize: quantize(Dither::Off, Palette::rgb_cube(), 50),
             },
@@ -295,7 +333,7 @@ mod tests {
 
     #[test]
     fn output_size_cycles_through_choices() {
-        let mut size = OutputSize { width: 128, height: 112 }; // off-list (Pocket)
+        let mut size = OutputSize { width: 64, height: 48 }; // off-list, smaller than all
         let mut seen = Vec::new();
         for _ in 0..OutputSize::CHOICES.len() {
             size = size.next();
@@ -303,6 +341,20 @@ mod tests {
         }
         assert_eq!(seen, OutputSize::CHOICES);
         assert_eq!(size.next(), OutputSize::CHOICES[0], "wraps after the largest");
+    }
+
+    #[test]
+    fn saved_photos_are_about_960_wide() {
+        let saved: Vec<_> = OutputSize::CHOICES.iter().map(|s| (s.width * s.save_scale(), s.height * s.save_scale())).collect();
+        assert_eq!(saved, vec![(972, 729), (960, 720), (960, 720)]);
+        assert_eq!(OutputSize { width: 2000, height: 1500 }.save_scale(), 1);
+    }
+
+    #[test]
+    fn presets_use_listed_sizes() {
+        for p in Profile::presets() {
+            assert!(OutputSize::CHOICES.contains(&p.output), "{}", p.name);
+        }
     }
 
     #[test]
