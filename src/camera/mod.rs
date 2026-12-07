@@ -107,7 +107,10 @@ impl<'d> Camera<'d> {
         // SAFETY: NUL-terminated path; checked below.
         let fd = unsafe { sys::open(c"/dev/video0".as_ptr(), sys::O_RDONLY as i32) };
         if fd < 0 {
-            return Err(CameraError::Io("open /dev/video0", io::Error::last_os_error()));
+            return Err(CameraError::Io(
+                "open /dev/video0",
+                io::Error::last_os_error(),
+            ));
         }
         let mut camera = Self {
             fd,
@@ -184,7 +187,10 @@ impl<'d> Camera<'d> {
             if ptr.is_null() {
                 return Err(CameraError::Io("mmap", io::Error::last_os_error()));
             }
-            self.buffers.push(Mapped { ptr: ptr.cast(), len });
+            self.buffers.push(Mapped {
+                ptr: ptr.cast(),
+                len,
+            });
             self.ioctl("VIDIOC_QBUF", VIDIOC_QBUF, &mut buf)?;
         }
         Ok(())

@@ -29,11 +29,17 @@ impl Storage {
         let mut card = core::ptr::null_mut();
         // SAFETY: NUL-terminated path; `card` receives the handle on success.
         esp!(unsafe { sys::nacarat_sd_mount(MOUNT_POINT.as_ptr(), SD_LDO_CHANNEL, &mut card) })?;
-        let storage = Self { card, next_number: next_free_number(Path::new(PHOTO_DIR)) };
+        let storage = Self {
+            card,
+            next_number: next_free_number(Path::new(PHOTO_DIR)),
+        };
         // SAFETY: card is valid after a successful mount.
         let c = unsafe { &*card };
         let mb = c.csd.capacity.max(0) as u64 * c.csd.sector_size.max(0) as u64 / (1024 * 1024);
-        log::info!("microSD mounted: {mb} MB, next photo #{}", storage.next_number);
+        log::info!(
+            "microSD mounted: {mb} MB, next photo #{}",
+            storage.next_number
+        );
         Ok(storage)
     }
 
@@ -44,8 +50,12 @@ impl Storage {
             log::warn!("can't create {PALETTE_DIR}: {e}");
             return Vec::new();
         }
-        let Ok(entries) = fs::read_dir(PALETTE_DIR) else { return Vec::new() };
-        let mut names: Vec<String> = entries.filter_map(|e| e.ok()?.file_name().into_string().ok()).collect();
+        let Ok(entries) = fs::read_dir(PALETTE_DIR) else {
+            return Vec::new();
+        };
+        let mut names: Vec<String> = entries
+            .filter_map(|e| e.ok()?.file_name().into_string().ok())
+            .collect();
         log::info!("{PALETTE_DIR}: {} file(s)", names.len());
         names.sort_by_key(|n| n.to_ascii_lowercase());
         let mut loaded = Vec::new();
@@ -97,12 +107,18 @@ impl Drop for Storage {
 
 /// One past the highest existing `IMG_####.png` number (1 for an empty folder).
 fn next_free_number(dir: &Path) -> u32 {
-    let Ok(entries) = fs::read_dir(dir) else { return 1 };
+    let Ok(entries) = fs::read_dir(dir) else {
+        return 1;
+    };
     entries
         .filter_map(|e| e.ok()?.file_name().into_string().ok())
         .filter_map(|name| {
             let upper = name.to_ascii_uppercase();
-            upper.strip_prefix("IMG_")?.strip_suffix(".PNG")?.parse::<u32>().ok()
+            upper
+                .strip_prefix("IMG_")?
+                .strip_suffix(".PNG")?
+                .parse::<u32>()
+                .ok()
         })
         .max()
         .map_or(1, |n| n + 1)
@@ -111,7 +127,12 @@ fn next_free_number(dir: &Path) -> u32 {
 /// Writes `image` enlarged `scale` times, each pixel a solid block. (The enlarged
 /// data, up to ~2 MB, goes in PSRAM; png's streaming writer needs more stack than the
 /// main task has.)
-fn write_png(path: &Path, image: &Image, palette: Option<&[[u8; 3]]>, scale: u32) -> std::io::Result<()> {
+fn write_png(
+    path: &Path,
+    image: &Image,
+    palette: Option<&[[u8; 3]]>,
+    scale: u32,
+) -> std::io::Result<()> {
     let file = BufWriter::with_capacity(16 * 1024, File::create(path)?);
     let mut encoder = png::Encoder::new(file, image.width() * scale, image.height() * scale);
     encoder.set_compression(png::Compression::Fast);
@@ -148,6 +169,8 @@ fn write_png(path: &Path, image: &Image, palette: Option<&[[u8; 3]]>, scale: u32
         }
     }
     let mut writer = encoder.write_header().map_err(std::io::Error::other)?;
-    writer.write_image_data(&data).map_err(std::io::Error::other)?;
+    writer
+        .write_image_data(&data)
+        .map_err(std::io::Error::other)?;
     writer.finish().map_err(std::io::Error::other)
 }

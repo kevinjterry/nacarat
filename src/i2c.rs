@@ -38,7 +38,10 @@ impl<'d> I2cBus<'d> {
         let mut handle = core::ptr::null_mut();
         // SAFETY: config valid for the call; handle written on success.
         esp!(unsafe { sys::i2c_new_master_bus(&config, &mut handle) })?;
-        Ok(Self { handle, _p: PhantomData })
+        Ok(Self {
+            handle,
+            _p: PhantomData,
+        })
     }
 
     /// Raw handle, for C components (e.g. esp_video) that attach their own devices.
@@ -57,7 +60,10 @@ impl<'d> I2cBus<'d> {
         let mut handle = core::ptr::null_mut();
         // SAFETY: bus is live; config valid for the call.
         esp!(unsafe { sys::i2c_master_bus_add_device(self.handle, &config, &mut handle) })?;
-        Ok(I2cDevice { handle, _bus: PhantomData })
+        Ok(I2cDevice {
+            handle,
+            _bus: PhantomData,
+        })
     }
 }
 
@@ -82,7 +88,14 @@ impl I2cDevice<'_> {
     pub fn read_reg(&mut self, reg: u8, buf: &mut [u8]) -> Result<(), EspError> {
         // SAFETY: buffers valid for the duration of this blocking call.
         esp!(unsafe {
-            sys::i2c_master_transmit_receive(self.handle, &reg, 1, buf.as_mut_ptr(), buf.len(), TIMEOUT_MS)
+            sys::i2c_master_transmit_receive(
+                self.handle,
+                &reg,
+                1,
+                buf.as_mut_ptr(),
+                buf.len(),
+                TIMEOUT_MS,
+            )
         })
     }
 }

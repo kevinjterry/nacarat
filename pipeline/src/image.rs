@@ -11,12 +11,24 @@ pub struct Image {
 
 impl Image {
     pub fn new(width: u32, height: u32) -> Self {
-        Self { width, height, pixels: vec![[0; 3]; width as usize * height as usize] }
+        Self {
+            width,
+            height,
+            pixels: vec![[0; 3]; width as usize * height as usize],
+        }
     }
 
     pub fn from_pixels(width: u32, height: u32, pixels: Vec<Rgb>) -> Self {
-        assert_eq!(pixels.len(), width as usize * height as usize, "pixel count != width * height");
-        Self { width, height, pixels }
+        assert_eq!(
+            pixels.len(),
+            width as usize * height as usize,
+            "pixel count != width * height"
+        );
+        Self {
+            width,
+            height,
+            pixels,
+        }
     }
 
     pub fn width(&self) -> u32 {
@@ -49,7 +61,11 @@ pub fn rgb565_to_rgb888(p: u16) -> Rgb {
     let r = (p >> 11) as u8 & 0x1F;
     let g = (p >> 5) as u8 & 0x3F;
     let b = p as u8 & 0x1F;
-    [(r << 3) | (r >> 2), (g << 2) | (g >> 4), (b << 3) | (b >> 2)]
+    [
+        (r << 3) | (r >> 2),
+        (g << 2) | (g >> 4),
+        (b << 3) | (b >> 2),
+    ]
 }
 
 /// Packs RGB888 to RGB565 (truncating).

@@ -21,13 +21,13 @@ use esp_idf_svc::sys::EspError;
 
 use camera::Camera;
 use display::{Display, DisplayPins, Orientation, Rgb565};
-use nacarat_pipeline::{params, Helpers, Image, Param, Pipeline, Profile};
 use i2c::I2cBus;
-use touch::Touch;
-use scaler::{FrameBuffer, Rotation, Scaler, Transform};
 use input::Input;
+use nacarat_pipeline::{params, Helpers, Image, Param, Pipeline, Profile};
+use scaler::{FrameBuffer, Rotation, Scaler, Transform};
 use shutter::{Button, Shutter};
 use storage::Storage;
+use touch::Touch;
 use ui::Canvas;
 use viewfinder::{StepTimes, Viewfinder};
 
@@ -80,7 +80,11 @@ fn main() -> Result<(), Box<dyn Error>> {
         p.ledc.timer0,
         Orientation::Landscape,
     )?;
-    log::info!("Display initialised: {}x{}", display.width(), display.height());
+    log::info!(
+        "Display initialised: {}x{}",
+        display.width(),
+        display.height()
+    );
 
     // Test pattern doubles as a splash screen while the camera starts.
     draw_color_bars(&mut display)?;
@@ -88,7 +92,8 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     // Shared I2C bus (SDA GPIO7, SCL GPIO8): camera SCCB + touch controller.
     // Leaked: it lives for the whole program and the input thread needs 'static.
-    let i2c: &'static I2cBus = Box::leak(Box::new(I2cBus::new(p.i2c0, p.pins.gpio7, p.pins.gpio8)?));
+    let i2c: &'static I2cBus =
+        Box::leak(Box::new(I2cBus::new(p.i2c0, p.pins.gpio7, p.pins.gpio8)?));
     let touch = Touch::new(i2c, p.pins.gpio29)?;
     let shutter = Shutter::new(i2c, p.pins.gpio35)?;
     let mut camera = Camera::new(i2c)?;
@@ -103,14 +108,22 @@ fn main() -> Result<(), Box<dyn Error>> {
         nacarat_pipeline::palettes::install(extra);
         log::info!("{count} palette(s) loaded from microSD");
     }
-    log::info!("Camera streaming: {}x{} RGB565", camera.width(), camera.height());
+    log::info!(
+        "Camera streaming: {}x{} RGB565",
+        camera.width(),
+        camera.height()
+    );
 
     // Working copies of the presets; slider edits persist while cycling profiles.
     let mut presets = Profile::presets();
     let mut profile_index = 0;
     let mut pipeline = Pipeline::new(presets[profile_index].clone());
     let mut viewfinder = Viewfinder::new(pipeline.profile().output)?;
-    log::info!("Profile: {} (preview {})", pipeline.profile().name, viewfinder.describe());
+    log::info!(
+        "Profile: {} (preview {})",
+        pipeline.profile().name,
+        viewfinder.describe()
+    );
 
     let mut canvas = Canvas::new();
     let mut selected = Some(MENU_IMAGE);
@@ -125,7 +138,11 @@ fn main() -> Result<(), Box<dyn Error>> {
     let inputs = input::spawn(touch, shutter)?;
     // Image processing is split between this thread (core 0) and a helper pinned to
     // core 1, started once and reused for every frame.
-    ThreadSpawnConfiguration { pin_to_core: Some(Core::Core1), ..Default::default() }.set()?;
+    ThreadSpawnConfiguration {
+        pin_to_core: Some(Core::Core1),
+        ..Default::default()
+    }
+    .set()?;
     let helpers = Helpers::spawn(1)?;
     ThreadSpawnConfiguration::default().set()?;
     let mut dragging: Option<usize> = None;
@@ -138,7 +155,10 @@ fn main() -> Result<(), Box<dyn Error>> {
         // Everything since the last frame. Consecutive moves collapse to the latest.
         let mut events: Vec<Input> = Vec::new();
         for event in inputs.try_iter() {
-            if matches!((event, events.last()), (Input::Move(_), Some(Input::Move(_)))) {
+            if matches!(
+                (event, events.last()),
+                (Input::Move(_), Some(Input::Move(_)))
+            ) {
                 events.pop();
             }
             events.push(event);
@@ -150,10 +170,20 @@ fn main() -> Result<(), Box<dyn Error>> {
                         match hit {
                             MENU_PROFILE => {
                                 profile_index = (profile_index + 1) % presets.len();
-                                activate(&presets[profile_index], &mut pipeline, &mut viewfinder, &canvas, &mut display)?;
+                                activate(
+                                    &presets[profile_index],
+                                    &mut pipeline,
+                                    &mut viewfinder,
+                                    &canvas,
+                                    &mut display,
+                                )?;
                             }
                             MENU_EFFECT | MENU_IMAGE => {
-                                group = if hit == MENU_EFFECT { params::EFFECT } else { params::TONE };
+                                group = if hit == MENU_EFFECT {
+                                    params::EFFECT
+                                } else {
+                                    params::TONE
+                                };
                                 selected = Some(hit);
                                 ui::draw_sidebar(&mut canvas, selected);
                                 canvas.flush(&mut display, ui::SIDEBAR)?;
@@ -165,7 +195,13 @@ fn main() -> Result<(), Box<dyn Error>> {
                         // Tap the size under the profile name: step to the next resolution.
                         let profile = &mut presets[profile_index];
                         profile.output = profile.output.next();
-                        activate(profile, &mut pipeline, &mut viewfinder, &canvas, &mut display)?;
+                        activate(
+                            profile,
+                            &mut pipeline,
+                            &mut viewfinder,
+                            &canvas,
+                            &mut display,
+                        )?;
                         redraw_bar = true;
                     } else if let Some(i) = ui::slider_hit(pt.x, pt.y, group.len()) {
                         let param = &group[i];
@@ -177,7 +213,12 @@ fn main() -> Result<(), Box<dyn Error>> {
                             } else {
                                 dragging = Some(i);
                                 press_start = now;
-                                edit(profile, &mut pipeline, param, param.at_fraction(ui::slider_fraction(i, group.len(), pt.x)));
+                                edit(
+                                    profile,
+                                    &mut pipeline,
+                                    param,
+                                    param.at_fraction(ui::slider_fraction(i, group.len(), pt.x)),
+                                );
                             }
                             redraw_bar = true;
                         }
@@ -201,12 +242,21 @@ fn main() -> Result<(), Box<dyn Error>> {
                 Input::Shutter(button) => shot = shot.or(Some(button)),
             }
         }
-        if status.as_ref().is_some_and(|(_, since)| since.elapsed() >= STATUS_TIME) {
+        if status
+            .as_ref()
+            .is_some_and(|(_, since)| since.elapsed() >= STATUS_TIME)
+        {
             status = None;
             redraw_bar = true;
         }
         if redraw_bar {
-            ui::draw_bottom_bar(&mut canvas, pipeline.profile(), group, dragging, status.as_ref().map(|(s, _)| s));
+            ui::draw_bottom_bar(
+                &mut canvas,
+                pipeline.profile(),
+                group,
+                dragging,
+                status.as_ref().map(|(s, _)| s),
+            );
             canvas.flush(&mut display, ui::BOTTOM_BAR)?;
         }
 
@@ -218,10 +268,22 @@ fn main() -> Result<(), Box<dyn Error>> {
                 Button::Boot => "BOOT",
                 Button::Power => "PWR",
             };
-            match take_photo(&mut camera, &mut scaler, &pipeline, &helpers, storage.as_mut()) {
+            match take_photo(
+                &mut camera,
+                &mut scaler,
+                &pipeline,
+                &helpers,
+                storage.as_mut(),
+            ) {
                 Ok(path) => {
-                    log::info!("{label}: saved {} in {} ms", path.display(), start.elapsed().as_millis());
-                    let name = path.file_stem().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+                    log::info!(
+                        "{label}: saved {} in {} ms",
+                        path.display(),
+                        start.elapsed().as_millis()
+                    );
+                    let name = path
+                        .file_stem()
+                        .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
                     status = Some(([name, label.into()], Instant::now()));
                 }
                 Err(e) => {
@@ -230,13 +292,25 @@ fn main() -> Result<(), Box<dyn Error>> {
                 }
             }
             std::thread::sleep(BLINK_MIN.saturating_sub(start.elapsed()));
-            ui::draw_bottom_bar(&mut canvas, pipeline.profile(), group, dragging, status.as_ref().map(|(s, _)| s));
+            ui::draw_bottom_bar(
+                &mut canvas,
+                pipeline.profile(),
+                group,
+                dragging,
+                status.as_ref().map(|(s, _)| s),
+            );
             canvas.flush(&mut display, ui::BOTTOM_BAR)?;
         }
 
         let step = viewfinder.step(&pipeline, &helpers, &mut display, |buf| {
             let frame = camera.capture()?;
-            scaler.cover(frame.bytes(), frame.width(), frame.height(), buf, VIEW_TRANSFORM)?;
+            scaler.cover(
+                frame.bytes(),
+                frame.width(),
+                frame.height(),
+                buf,
+                VIEW_TRANSFORM,
+            )?;
             Ok(())
         })?;
         stats.record(&step);
@@ -255,7 +329,13 @@ fn take_photo(
     let out = pipeline.profile().output;
     let mut scaled = FrameBuffer::new(out.width, out.height)?;
     let frame = camera.capture()?;
-    scaler.cover(frame.bytes(), frame.width(), frame.height(), &mut scaled, VIEW_TRANSFORM)?;
+    scaler.cover(
+        frame.bytes(),
+        frame.width(),
+        frame.height(),
+        &mut scaled,
+        VIEW_TRANSFORM,
+    )?;
     drop(frame);
     let mut image = Image::new(out.width, out.height);
     pipeline.process_rgb565(&scaled, &mut image, helpers);
@@ -273,7 +353,13 @@ fn activate(
 ) -> Result<(), EspError> {
     timed_set_profile(pipeline, profile.clone());
     *viewfinder = Viewfinder::new(profile.output)?;
-    log::info!("Profile: {} {}x{} (preview {})", profile.name, profile.output.width, profile.output.height, viewfinder.describe());
+    log::info!(
+        "Profile: {} {}x{} (preview {})",
+        profile.name,
+        profile.output.width,
+        profile.output.height,
+        viewfinder.describe()
+    );
     canvas.flush(display, ui::VIEWFINDER)
 }
 
@@ -309,7 +395,12 @@ struct Stats {
 
 impl Default for Stats {
     fn default() -> Self {
-        Self { since: Instant::now(), frames: 0, times: [Duration::ZERO; 3], share: 0.0 }
+        Self {
+            since: Instant::now(),
+            frames: 0,
+            times: [Duration::ZERO; 3],
+            share: 0.0,
+        }
     }
 }
 
@@ -317,7 +408,11 @@ impl Stats {
     fn record(&mut self, step: &StepTimes) {
         self.frames += 1;
         let split = &step.split;
-        for (total, d) in self.times.iter_mut().zip([split.alongside, split.top, split.helper]) {
+        for (total, d) in self
+            .times
+            .iter_mut()
+            .zip([split.alongside, split.top, split.helper])
+        {
             *total += d;
         }
         self.share += step.top_rows as f32 / step.height.max(1) as f32;
@@ -354,7 +449,11 @@ fn draw_color_bars(display: &mut Display) -> Result<(), EspError> {
     for (i, &color) in COLORS.iter().enumerate() {
         let x = i as u16 * bar_width;
         // Last bar absorbs any remainder so the full width is covered.
-        let width = if i == COLORS.len() - 1 { w - x } else { bar_width };
+        let width = if i == COLORS.len() - 1 {
+            w - x
+        } else {
+            bar_width
+        };
         display.fill_rect(x, 0, width, h, color)?;
     }
     display.fill_rect(0, 0, 32, 32, Rgb565::WHITE)?;

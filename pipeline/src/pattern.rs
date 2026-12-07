@@ -28,7 +28,11 @@ pub(crate) struct PatternLut {
 impl PatternLut {
     pub fn new(palette: &Palette) -> Self {
         let colors = palette.colors.clone();
-        assert!(!colors.is_empty() && colors.len() <= 256, "palette {:?}: 1..=256 colours", palette.name);
+        assert!(
+            !colors.is_empty() && colors.len() <= 256,
+            "palette {:?}: 1..=256 colours",
+            palette.name
+        );
         let pal: Vec<[f32; 3]> = colors.iter().map(|&c| c.map(f32::from)).collect();
         let mut near: Vec<(f32, usize)> = Vec::with_capacity(pal.len());
         let mixes = (0..=u16::MAX)
@@ -40,7 +44,10 @@ impl PatternLut {
                 near.select_nth_unstable_by(k - 1, |a, b| a.0.total_cmp(&b.0));
                 let candidates = &near[..k];
                 // Start from the nearest single colour, then try every pair.
-                let &(mut best_err, nearest) = candidates.iter().min_by(|a, b| a.0.total_cmp(&b.0)).unwrap();
+                let &(mut best_err, nearest) = candidates
+                    .iter()
+                    .min_by(|a, b| a.0.total_cmp(&b.0))
+                    .unwrap();
                 let mut best = [nearest as u8, nearest as u8, 0];
                 for (i, &(_, a)) in candidates.iter().enumerate() {
                     for &(_, b) in &candidates[i + 1..] {
@@ -94,7 +101,11 @@ fn best_mix(p: [f32; 3], a: [f32; 3], b: [f32; 3]) -> Option<(f32, u8)> {
     };
     let (lo, hi) = (t.floor(), t.ceil());
     let (el, eh) = (error(lo), error(hi));
-    Some(if el <= eh { (el, lo as u8) } else { (eh, hi as u8) })
+    Some(if el <= eh {
+        (el, lo as u8)
+    } else {
+        (eh, hi as u8)
+    })
 }
 
 /// Perceptual colour difference: channel differences weighted like the eye's
@@ -124,7 +135,15 @@ pub(crate) fn ratio_map(amount: u8) -> [u8; STEPS as usize + 1] {
     std::array::from_fn(|s| {
         let t = s as f32 / f32::from(STEPS);
         let span = 1.0 - 2.0 * dead;
-        let t = if span <= 0.0 { if t < 0.5 { 0.0 } else { 1.0 } } else { ((t - dead) / span).clamp(0.0, 1.0) };
+        let t = if span <= 0.0 {
+            if t < 0.5 {
+                0.0
+            } else {
+                1.0
+            }
+        } else {
+            ((t - dead) / span).clamp(0.0, 1.0)
+        };
         (t * 255.0).round() as u8
     })
 }
@@ -134,7 +153,10 @@ mod tests {
     use super::*;
 
     fn bw() -> Palette {
-        Palette { name: "bw".into(), colors: vec![[0, 0, 0], [255, 255, 255]] }
+        Palette {
+            name: "bw".into(),
+            colors: vec![[0, 0, 0], [255, 255, 255]],
+        }
     }
 
     #[test]
@@ -143,7 +165,13 @@ mod tests {
         let lut = PatternLut::new(&palette);
         for (i, &c) in palette.colors.iter().enumerate() {
             let [a, b, r] = lut.mix(c);
-            let shown = if r == 0 { a } else if r == STEPS { b } else { panic!("{c:?} mixed: {a} {b} {r}") };
+            let shown = if r == 0 {
+                a
+            } else if r == STEPS {
+                b
+            } else {
+                panic!("{c:?} mixed: {a} {b} {r}")
+            };
             // 565 rounding can land on a near-identical colour; it must still be this one.
             assert_eq!(shown as usize, i, "{c:?}");
         }
@@ -166,16 +194,29 @@ mod tests {
         let cool = [1, 2, 3]; // slate, teal, sage
         for orange in [[220, 140, 70], [200, 110, 60], [235, 175, 95]] {
             let [a, b, r] = lut.mix(orange);
-            let used: Vec<u8> = [(a, r < STEPS), (b, r > 0)].iter().filter(|u| u.1).map(|u| u.0).collect();
-            assert!(used.iter().all(|i| !cool.contains(i)), "{orange:?} -> {a} {b} {r}");
+            let used: Vec<u8> = [(a, r < STEPS), (b, r > 0)]
+                .iter()
+                .filter(|u| u.1)
+                .map(|u| u.0)
+                .collect();
+            assert!(
+                used.iter().all(|i| !cool.contains(i)),
+                "{orange:?} -> {a} {b} {r}"
+            );
         }
     }
 
     #[test]
     fn amount_widens_flat_areas() {
-        assert_eq!(ratio_map(100), std::array::from_fn(|s| (s as f32 * 255.0 / 16.0).round() as u8));
+        assert_eq!(
+            ratio_map(100),
+            std::array::from_fn(|s| (s as f32 * 255.0 / 16.0).round() as u8)
+        );
         let half = ratio_map(50);
-        assert_eq!((half[0], half[4], half[8], half[12], half[16]), (0, 0, 128, 255, 255));
+        assert_eq!(
+            (half[0], half[4], half[8], half[12], half[16]),
+            (0, 0, 128, 255, 255)
+        );
         assert!(ratio_map(0).iter().all(|&v| v == 0 || v == 255));
     }
 }

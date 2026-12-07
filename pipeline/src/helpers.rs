@@ -32,14 +32,17 @@ impl Helpers {
             .map(|i| {
                 let (jobs, job_rx) = mpsc::channel::<Job>();
                 let (done_tx, done) = mpsc::channel();
-                thread::Builder::new().name(format!("pipeline{i}")).stack_size(STACK).spawn(move || {
-                    for job in job_rx {
-                        job();
-                        if done_tx.send(()).is_err() {
-                            return;
+                thread::Builder::new()
+                    .name(format!("pipeline{i}"))
+                    .stack_size(STACK)
+                    .spawn(move || {
+                        for job in job_rx {
+                            job();
+                            if done_tx.send(()).is_err() {
+                                return;
+                            }
                         }
-                    }
-                })?;
+                    })?;
                 Ok(Helper { jobs, done })
             })
             .collect::<io::Result<_>>()?;
@@ -48,7 +51,9 @@ impl Helpers {
 
     /// No helpers: [`run`](Self::run) does all the work on the calling thread.
     pub fn none() -> Self {
-        Self { threads: Vec::new() }
+        Self {
+            threads: Vec::new(),
+        }
     }
 
     /// Threads available to work at once, counting the caller.
@@ -82,7 +87,8 @@ impl Helpers {
             // SAFETY: only the lifetime is erased. `WaitAll` below blocks until this
             // job has run (or its helper has died) before `run` returns or unwinds,
             // so the job never outlives 'a.
-            let job: Job = unsafe { std::mem::transmute::<Box<dyn FnOnce() + Send + 'a>, Job>(job) };
+            let job: Job =
+                unsafe { std::mem::transmute::<Box<dyn FnOnce() + Send + 'a>, Job>(job) };
             match helper.jobs.send(job) {
                 Ok(()) => started += 1,
                 Err(SendError(job)) => leftover.push(job),
@@ -104,11 +110,18 @@ mod tests {
     #[test]
     fn runs_every_job_once_with_borrowed_data() {
         let counts: Vec<AtomicUsize> = (0..5).map(|_| AtomicUsize::new(0)).collect();
-        for helpers in [Helpers::none(), Helpers::spawn(1).unwrap(), Helpers::spawn(3).unwrap()] {
+        for helpers in [
+            Helpers::none(),
+            Helpers::spawn(1).unwrap(),
+            Helpers::spawn(3).unwrap(),
+        ] {
             for round in 1..=3 {
                 let jobs = counts[1..]
                     .iter()
-                    .map(|c| Box::new(move || _ = c.fetch_add(1, Ordering::SeqCst)) as Box<dyn FnOnce() + Send>)
+                    .map(|c| {
+                        Box::new(move || _ = c.fetch_add(1, Ordering::SeqCst))
+                            as Box<dyn FnOnce() + Send>
+                    })
                     .collect();
                 helpers.run(jobs, || _ = counts[0].fetch_add(1, Ordering::SeqCst));
                 assert!(counts.iter().all(|c| c.load(Ordering::SeqCst) == round));

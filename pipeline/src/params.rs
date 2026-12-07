@@ -103,7 +103,12 @@ pub const EFFECT: &[Param] = &[
         max: || Dither::ALL.len() as i32 - 1,
         default: 0,
         options: || Dither::ALL.iter().map(|d| d.label()).collect(),
-        get: |p| Dither::ALL.iter().position(|d| *d == p.quantize.method).map(|i| i as i32),
+        get: |p| {
+            Dither::ALL
+                .iter()
+                .position(|d| *d == p.quantize.method)
+                .map(|i| i as i32)
+        },
         set: |p, v| p.quantize.method = Dither::ALL[v as usize],
     },
     Param {
@@ -111,11 +116,19 @@ pub const EFFECT: &[Param] = &[
         min: 0,
         max: || palettes::library().len() as i32 - 1,
         default: 0,
-        options: || palettes::library().iter().map(|p| p.name.as_str()).collect(),
+        options: || {
+            palettes::library()
+                .iter()
+                .map(|p| p.name.as_str())
+                .collect()
+        },
         // n/a when not quantising, or when the profile's palette isn't in the library.
         get: |p| match p.quantize.method {
             Dither::Off => None,
-            _ => palettes::library().iter().position(|b| b.colors == p.quantize.palette.colors).map(|i| i as i32),
+            _ => palettes::library()
+                .iter()
+                .position(|b| b.colors == p.quantize.palette.colors)
+                .map(|i| i as i32),
         },
         set: |p, v| p.quantize.palette = palettes::library()[v as usize].clone(),
     },
@@ -127,7 +140,10 @@ pub const EFFECT: &[Param] = &[
         options: || Mapping::ALL.iter().map(|m| m.label()).collect(),
         get: |p| match p.quantize.method {
             Dither::Off => None,
-            _ => Mapping::ALL.iter().position(|m| *m == p.quantize.mapping).map(|i| i as i32),
+            _ => Mapping::ALL
+                .iter()
+                .position(|m| *m == p.quantize.mapping)
+                .map(|i| i as i32),
         },
         set: |p, v| p.quantize.mapping = Mapping::ALL[v as usize],
     },
@@ -140,7 +156,9 @@ pub const EFFECT: &[Param] = &[
         // Only ordered, diffusion and pattern dithers have a strength. (For patterns
         // it's how much blending is patterned rather than snapped to flat colour.)
         get: |p| match p.quantize.method {
-            Dither::Ordered(_) | Dither::Diffusion(_) | Dither::Pattern(_) => Some(p.quantize.amount.into()),
+            Dither::Ordered(_) | Dither::Diffusion(_) | Dither::Pattern(_) => {
+                Some(p.quantize.amount.into())
+            }
             Dither::Off | Dither::Nearest => None,
         },
         set: |p, v| p.quantize.amount = v as u8,
@@ -169,7 +187,10 @@ mod tests {
     }
 
     fn preset(name: &str) -> Profile {
-        Profile::presets().into_iter().find(|p| p.name == name).unwrap()
+        Profile::presets()
+            .into_iter()
+            .find(|p| p.name == name)
+            .unwrap()
     }
 
     #[test]
@@ -198,7 +219,10 @@ mod tests {
         let (algo, pal, amount) = (effect("ALGO"), effect("PAL"), effect("AMT"));
         let mut p = preset("Natural");
         assert_eq!(pal.get(&p), None);
-        let atkinson = Dither::ALL.iter().position(|d| d.label() == "Atkinson").unwrap() as i32;
+        let atkinson = Dither::ALL
+            .iter()
+            .position(|d| d.label() == "Atkinson")
+            .unwrap() as i32;
         assert!(algo.set(&mut p, atkinson));
         assert_eq!(algo.display(atkinson), "Atkinson");
         assert!(pal.get(&p).is_some());
@@ -208,7 +232,10 @@ mod tests {
     #[test]
     fn palette_options_match_library() {
         let pal = effect("PAL");
-        let names: Vec<&str> = palettes::library().iter().map(|p| p.name.as_str()).collect();
+        let names: Vec<&str> = palettes::library()
+            .iter()
+            .map(|p| p.name.as_str())
+            .collect();
         assert_eq!((pal.options)(), names);
         assert_eq!(pal.max() as usize, names.len() - 1);
     }

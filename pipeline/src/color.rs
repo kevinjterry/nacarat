@@ -1,6 +1,6 @@
-use crate::image::Rgb;
 #[cfg(test)]
 use crate::image::Image;
+use crate::image::Rgb;
 use crate::profile::ColorAdjust;
 
 /// Brightness/contrast as a per-channel lookup table, saturation as a per-pixel mix
@@ -22,7 +22,11 @@ impl ColorStage {
             let x = (v as i32 - 128) * contrast / 100 + 128 + offset;
             *out = x.clamp(0, 255) as u8;
         }
-        Self { lut, saturation: 100 + i32::from(adjust.saturation), identity: *adjust == ColorAdjust::default() }
+        Self {
+            lut,
+            saturation: 100 + i32::from(adjust.saturation),
+            identity: *adjust == ColorAdjust::default(),
+        }
     }
 
     pub fn apply(&self, pixels: &mut [Rgb]) {
@@ -60,21 +64,30 @@ mod tests {
 
     #[test]
     fn brightness_shifts_and_clamps() {
-        let up = ColorAdjust { brightness: 100, ..Default::default() };
+        let up = ColorAdjust {
+            brightness: 100,
+            ..Default::default()
+        };
         assert_eq!(run(up, [100, 100, 100]), [164, 164, 164]);
         assert_eq!(run(up, [250, 250, 250]), [255, 255, 255]);
     }
 
     #[test]
     fn full_desaturation_gives_grey() {
-        let grey = ColorAdjust { saturation: -100, ..Default::default() };
+        let grey = ColorAdjust {
+            saturation: -100,
+            ..Default::default()
+        };
         let [r, g, b] = run(grey, [255, 0, 0]);
         assert!(r == g && g == b, "expected grey, got {r},{g},{b}");
     }
 
     #[test]
     fn min_contrast_flattens_to_mid_grey() {
-        let flat = ColorAdjust { contrast: -100, ..Default::default() };
+        let flat = ColorAdjust {
+            contrast: -100,
+            ..Default::default()
+        };
         assert_eq!(run(flat, [0, 128, 255]), [128, 128, 128]);
     }
 }

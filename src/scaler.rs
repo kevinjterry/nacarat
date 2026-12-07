@@ -25,10 +25,16 @@ impl FrameBuffer {
     pub fn new(width: u32, height: u32) -> Result<Self, EspError> {
         let bytes = (width as usize * height as usize * 2).next_multiple_of(CACHE_LINE);
         // SAFETY: plain allocation (zeroed); null is handled.
-        let raw = unsafe { sys::heap_caps_aligned_calloc(CACHE_LINE, 1, bytes, sys::MALLOC_CAP_SPIRAM) };
+        let raw =
+            unsafe { sys::heap_caps_aligned_calloc(CACHE_LINE, 1, bytes, sys::MALLOC_CAP_SPIRAM) };
         let ptr = NonNull::new(raw.cast::<u16>())
             .ok_or_else(EspError::from_infallible::<{ sys::ESP_ERR_NO_MEM as sys::esp_err_t }>)?;
-        Ok(Self { ptr, width, height, bytes })
+        Ok(Self {
+            ptr,
+            width,
+            height,
+            bytes,
+        })
     }
 }
 
@@ -36,14 +42,24 @@ impl Deref for FrameBuffer {
     type Target = [u16];
     fn deref(&self) -> &[u16] {
         // SAFETY: valid, zero-initialised allocation of at least width*height u16s.
-        unsafe { core::slice::from_raw_parts(self.ptr.as_ptr(), self.width as usize * self.height as usize) }
+        unsafe {
+            core::slice::from_raw_parts(
+                self.ptr.as_ptr(),
+                self.width as usize * self.height as usize,
+            )
+        }
     }
 }
 
 impl DerefMut for FrameBuffer {
     fn deref_mut(&mut self) -> &mut [u16] {
         // SAFETY: as above, with exclusive access via `&mut self`.
-        unsafe { core::slice::from_raw_parts_mut(self.ptr.as_ptr(), self.width as usize * self.height as usize) }
+        unsafe {
+            core::slice::from_raw_parts_mut(
+                self.ptr.as_ptr(),
+                self.width as usize * self.height as usize,
+            )
+        }
     }
 }
 
@@ -85,7 +101,10 @@ impl Scaler {
         dst: &mut FrameBuffer,
         transform: Transform,
     ) -> Result<(), EspError> {
-        assert!(src.len() >= src_w as usize * src_h as usize * 2, "source frame too small");
+        assert!(
+            src.len() >= src_w as usize * src_h as usize * 2,
+            "source frame too small"
+        );
         let (dst_w, dst_h) = (dst.width, dst.height);
 
         // Work in output orientation: a 90/270 rotation swaps the source's axes.
@@ -101,7 +120,11 @@ impl Scaler {
         let out_block_w = (dst_w * SCALE_STEPS).div_ceil(k).min(eff_w);
         let out_block_h = (dst_h * SCALE_STEPS).div_ceil(k).min(eff_h);
         // Back to source orientation.
-        let (block_w, block_h) = if swap { (out_block_h, out_block_w) } else { (out_block_w, out_block_h) };
+        let (block_w, block_h) = if swap {
+            (out_block_h, out_block_w)
+        } else {
+            (out_block_w, out_block_h)
+        };
 
         let mut op: sys::ppa_srm_oper_config_t = Default::default();
         op.in_.buffer = src.as_ptr().cast();

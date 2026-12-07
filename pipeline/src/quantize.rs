@@ -63,20 +63,39 @@ impl QuantizeStage {
                     .into_iter()
                     .map(|m| (((2 * m as i32 + 1 - n) * spread) / (2 * n)) as i16)
                     .collect();
-                Self::Ordered { lut: lut(), size, bias }
+                Self::Ordered {
+                    lut: lut(),
+                    size,
+                    bias,
+                }
             }
             Dither::Diffusion(kernel) => {
                 let (taps, divisor) = kernel.taps();
-                Self::Diffusion { lut: lut(), taps, divisor: divisor.into(), amount }
+                Self::Diffusion {
+                    lut: lut(),
+                    taps,
+                    divisor: divisor.into(),
+                    amount,
+                }
             }
             Dither::Pattern(matrix) => {
                 let lut = match previous {
-                    Some(Self::Pattern { lut, .. }) if lut.colors == q.palette.colors => lut.clone(),
+                    Some(Self::Pattern { lut, .. }) if lut.colors == q.palette.colors => {
+                        lut.clone()
+                    }
                     _ => Arc::new(PatternLut::new(&q.palette)),
                 };
                 let n = (matrix.size() * matrix.size()) as u32;
-                let thresholds = bayer(matrix).into_iter().map(|m| ((2 * m + 1) * 255 / (2 * n)) as u8).collect();
-                Self::Pattern { lut, size: matrix.size(), thresholds, ratios: ratio_map(q.amount) }
+                let thresholds = bayer(matrix)
+                    .into_iter()
+                    .map(|m| ((2 * m + 1) * 255 / (2 * n)) as u8)
+                    .collect();
+                Self::Pattern {
+                    lut,
+                    size: matrix.size(),
+                    thresholds,
+                    ratios: ratio_map(q.amount),
+                }
             }
         }
     }
@@ -84,7 +103,9 @@ impl QuantizeStage {
     fn lut(&self) -> Option<&Arc<PaletteLut>> {
         match self {
             Self::Off | Self::Pattern { .. } => None,
-            Self::Nearest { lut } | Self::Ordered { lut, .. } | Self::Diffusion { lut, .. } => Some(lut),
+            Self::Nearest { lut } | Self::Ordered { lut, .. } | Self::Diffusion { lut, .. } => {
+                Some(lut)
+            }
         }
     }
 
@@ -117,21 +138,37 @@ impl QuantizeStage {
                     }
                 }
             }
-            Self::Pattern { lut, size, thresholds, ratios } => {
+            Self::Pattern {
+                lut,
+                size,
+                thresholds,
+                ratios,
+            } => {
                 let mask = size - 1;
                 for (y, row) in pixels.chunks_exact_mut(width).enumerate() {
                     let row_thresholds = &thresholds[((first_row + y) & mask) * size..][..*size];
                     for (x, px) in row.iter_mut().enumerate() {
                         let [a, b, r] = lut.mix(*px);
-                        let pick = if ratios[usize::from(r)] > row_thresholds[x & mask] { b } else { a };
+                        let pick = if ratios[usize::from(r)] > row_thresholds[x & mask] {
+                            b
+                        } else {
+                            a
+                        };
                         *px = lut.colors[usize::from(pick)];
                     }
                 }
             }
-            Self::Diffusion { lut, taps, divisor, amount } => {
+            Self::Diffusion {
+                lut,
+                taps,
+                divisor,
+                amount,
+            } => {
                 let mut diffuser = Diffuser::new(lut, taps, *divisor, *amount, width);
                 let lead_rows = lead_in.len() / width;
-                let rows = lead_in.chunks_exact_mut(width).chain(pixels.chunks_exact_mut(width));
+                let rows = lead_in
+                    .chunks_exact_mut(width)
+                    .chain(pixels.chunks_exact_mut(width));
                 for (y, row) in (first_row - lead_rows..).zip(rows) {
                     diffuser.row(row, y);
                 }
@@ -156,9 +193,21 @@ impl<'a> Diffuser<'a> {
     /// Kernels reach at most 2 pixels sideways.
     const PAD: usize = 2;
 
-    fn new(lut: &'a PaletteLut, taps: &'a [(i8, u8, u8)], divisor: i32, amount: i32, width: usize) -> Self {
+    fn new(
+        lut: &'a PaletteLut,
+        taps: &'a [(i8, u8, u8)],
+        divisor: i32,
+        amount: i32,
+        width: usize,
+    ) -> Self {
         let rows = [(); 3].map(|_| vec![[0i32; 3]; width + 2 * Self::PAD]);
-        Self { lut, taps, divisor, amount, rows }
+        Self {
+            lut,
+            taps,
+            divisor,
+            amount,
+            rows,
+        }
     }
 
     /// Quantises image row `y` in place, spreading its error to the rows below.
@@ -168,12 +217,18 @@ impl<'a> Diffuser<'a> {
         for i in 0..w {
             let x = if forward { i } else { w - 1 - i };
             let err_in = self.rows[0][x + pad];
-            let wanted: [i32; 3] = std::array::from_fn(|c| (i32::from(row[x][c]) + err_in[c]).clamp(0, 255));
+            let wanted: [i32; 3] =
+                std::array::from_fn(|c| (i32::from(row[x][c]) + err_in[c]).clamp(0, 255));
             let got = self.lut.nearest(wanted.map(|v| v as u8));
             row[x] = got;
-            let err: [i32; 3] = std::array::from_fn(|c| (wanted[c] - i32::from(got[c])) * self.amount / 100);
+            let err: [i32; 3] =
+                std::array::from_fn(|c| (wanted[c] - i32::from(got[c])) * self.amount / 100);
             for &(dx, dy, weight) in self.taps {
-                let dx = if forward { isize::from(dx) } else { -isize::from(dx) };
+                let dx = if forward {
+                    isize::from(dx)
+                } else {
+                    -isize::from(dx)
+                };
                 let tx = (x + pad).wrapping_add_signed(dx);
                 let cell = &mut self.rows[usize::from(dy)][tx];
                 for c in 0..3 {
@@ -196,8 +251,16 @@ pub(crate) struct PaletteLut {
 impl PaletteLut {
     fn new(palette: &Palette) -> Self {
         let colors = palette.colors.clone();
-        assert!(!colors.is_empty(), "palette {:?} has no colours", palette.name);
-        assert!(colors.len() <= 256, "palette {:?} has more than 256 colours", palette.name);
+        assert!(
+            !colors.is_empty(),
+            "palette {:?} has no colours",
+            palette.name
+        );
+        assert!(
+            colors.len() <= 256,
+            "palette {:?} has more than 256 colours",
+            palette.name
+        );
         let index = (0..=u16::MAX)
             .map(|p| nearest_index(&colors, crate::image::rgb565_to_rgb888(p)) as u8)
             .collect();
@@ -215,7 +278,9 @@ fn nearest_index(colors: &[Rgb], [r, g, b]: Rgb) -> usize {
         let d = |a: u8, b: u8| (i32::from(a) - i32::from(b)).pow(2);
         d(c[0], r) + d(c[1], g) + d(c[2], b)
     };
-    (0..colors.len()).min_by_key(|&i| dist(&colors[i])).expect("palette checked non-empty")
+    (0..colors.len())
+        .min_by_key(|&i| dist(&colors[i]))
+        .expect("palette checked non-empty")
 }
 
 /// Row-major Bayer index matrix of the given size, values 0..size².
@@ -246,7 +311,12 @@ mod tests {
     use crate::profile::Kernel;
 
     fn q(method: Dither, palette: Palette, amount: u8) -> Quantize {
-        Quantize { method, palette, mapping: Mapping::Colour, amount }
+        Quantize {
+            method,
+            palette,
+            mapping: Mapping::Colour,
+            amount,
+        }
     }
 
     fn run(quantize: &Quantize, img: &mut Image) {
@@ -255,7 +325,11 @@ mod tests {
     }
 
     fn white_share(img: &Image) -> f32 {
-        img.pixels().iter().filter(|p| **p == [255, 255, 255]).count() as f32 / img.pixels().len() as f32
+        img.pixels()
+            .iter()
+            .filter(|p| **p == [255, 255, 255])
+            .count() as f32
+            / img.pixels().len() as f32
     }
 
     #[test]
@@ -271,16 +345,25 @@ mod tests {
     #[test]
     fn ordered_mid_grey_is_half_white() {
         let mut img = Image::from_pixels(8, 8, vec![[128, 128, 128]; 64]);
-        run(&q(Dither::Ordered(Bayer::X4), Palette::mono(), 100), &mut img);
+        run(
+            &q(Dither::Ordered(Bayer::X4), Palette::mono(), 100),
+            &mut img,
+        );
         assert_eq!(white_share(&img), 0.5);
-        assert!(img.pixels().iter().all(|p| *p == [0, 0, 0] || *p == [255, 255, 255]));
+        assert!(img
+            .pixels()
+            .iter()
+            .all(|p| *p == [0, 0, 0] || *p == [255, 255, 255]));
     }
 
     #[test]
     fn diffusion_preserves_average_brightness() {
         for kernel in [Kernel::FloydSteinberg, Kernel::SierraLite] {
             let mut img = Image::from_pixels(32, 32, vec![[64, 64, 64]; 1024]);
-            run(&q(Dither::Diffusion(kernel), Palette::mono(), 100), &mut img);
+            run(
+                &q(Dither::Diffusion(kernel), Palette::mono(), 100),
+                &mut img,
+            );
             let share = white_share(&img);
             // 64/255 ~ 25% white.
             assert!((0.20..0.30).contains(&share), "{kernel:?}: {share}");
@@ -294,16 +377,42 @@ mod tests {
         let grey = vec![[200, 200, 200]; 1024];
         let mut fs = Image::from_pixels(32, 32, grey.clone());
         let mut atk = Image::from_pixels(32, 32, grey);
-        run(&q(Dither::Diffusion(Kernel::FloydSteinberg), Palette::mono(), 100), &mut fs);
-        run(&q(Dither::Diffusion(Kernel::Atkinson), Palette::mono(), 100), &mut atk);
+        run(
+            &q(
+                Dither::Diffusion(Kernel::FloydSteinberg),
+                Palette::mono(),
+                100,
+            ),
+            &mut fs,
+        );
+        run(
+            &q(Dither::Diffusion(Kernel::Atkinson), Palette::mono(), 100),
+            &mut atk,
+        );
         assert!(white_share(&atk) > white_share(&fs));
     }
 
     #[test]
     fn zero_amount_diffusion_is_nearest() {
-        let src = Image::from_pixels(4, 1, vec![[10, 10, 10], [100, 100, 100], [160, 160, 160], [250, 250, 250]]);
+        let src = Image::from_pixels(
+            4,
+            1,
+            vec![
+                [10, 10, 10],
+                [100, 100, 100],
+                [160, 160, 160],
+                [250, 250, 250],
+            ],
+        );
         let (mut a, mut b) = (src.clone(), src);
-        run(&q(Dither::Diffusion(Kernel::FloydSteinberg), Palette::mono(), 0), &mut a);
+        run(
+            &q(
+                Dither::Diffusion(Kernel::FloydSteinberg),
+                Palette::mono(),
+                0,
+            ),
+            &mut a,
+        );
         run(&q(Dither::Nearest, Palette::mono(), 0), &mut b);
         assert_eq!(a, b);
     }
@@ -326,7 +435,10 @@ mod tests {
     #[test]
     fn palette_table_is_reused_across_method_and_amount_changes() {
         let first = QuantizeStage::new(&q(Dither::Ordered(Bayer::X4), Palette::mono(), 60), None);
-        let second = QuantizeStage::new(&q(Dither::Diffusion(Kernel::Atkinson), Palette::mono(), 30), Some(&first));
+        let second = QuantizeStage::new(
+            &q(Dither::Diffusion(Kernel::Atkinson), Palette::mono(), 30),
+            Some(&first),
+        );
         assert!(Arc::ptr_eq(first.lut().unwrap(), second.lut().unwrap()));
         let third = QuantizeStage::new(&q(Dither::Nearest, Palette::grey4(), 30), Some(&second));
         assert!(!Arc::ptr_eq(second.lut().unwrap(), third.lut().unwrap()));

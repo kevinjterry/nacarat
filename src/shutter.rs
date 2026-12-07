@@ -38,7 +38,11 @@ impl<'d> Shutter<'d> {
                 None
             }
         };
-        Ok(Self { boot, boot_was_down: false, pmic })
+        Ok(Self {
+            boot,
+            boot_was_down: false,
+            pmic,
+        })
     }
 
     /// Returns a button if it was pressed since the last call.
@@ -52,7 +56,11 @@ impl<'d> Shutter<'d> {
 
         let pmic = self.pmic.as_mut()?;
         let mut status = [0u8];
-        if pmic.read_reg(AXP2101_REG_IRQ_STATUS_2, &mut status).is_err() || status[0] & PKEY_SHORT_PRESS == 0 {
+        if pmic
+            .read_reg(AXP2101_REG_IRQ_STATUS_2, &mut status)
+            .is_err()
+            || status[0] & PKEY_SHORT_PRESS == 0
+        {
             return None;
         }
         // Acknowledge (clear) just this flag.
@@ -69,8 +77,13 @@ fn init_power_key<'d>(bus: &'d I2cBus<'_>) -> Result<I2cDevice<'d>, EspError> {
     let mut id = [0u8];
     dev.read_reg(AXP2101_REG_CHIP_ID, &mut id)?;
     if id[0] != AXP2101_CHIP_ID {
-        log::warn!("unexpected PMIC id 0x{:02x} at 0x{AXP2101_ADDRESS:02x}", id[0]);
-        return Err(EspError::from_infallible::<{ esp_idf_svc::sys::ESP_ERR_NOT_FOUND as i32 }>());
+        log::warn!(
+            "unexpected PMIC id 0x{:02x} at 0x{AXP2101_ADDRESS:02x}",
+            id[0]
+        );
+        return Err(EspError::from_infallible::<
+            { esp_idf_svc::sys::ESP_ERR_NOT_FOUND as i32 },
+        >());
     }
     let mut enable = [0u8];
     dev.read_reg(AXP2101_REG_IRQ_ENABLE_2, &mut enable)?;

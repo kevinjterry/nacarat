@@ -114,7 +114,11 @@ impl Viewfinder {
         self.balance.update(&split, top_rows, height);
         self.current = 1 - cur;
         self.have_image = true;
-        Ok(StepTimes { split, top_rows, height })
+        Ok(StepTimes {
+            split,
+            top_rows,
+            height,
+        })
     }
 }
 
@@ -194,7 +198,11 @@ impl Viewfinder {
         if w > self.area.w || h > self.area.h {
             return Ok(());
         }
-        sprite.draw_at(display, self.area.x + (self.area.w - w) / 2, self.area.y + (self.area.h - h) / 2)
+        sprite.draw_at(
+            display,
+            self.area.x + (self.area.w - w) / 2,
+            self.area.y + (self.area.h - h) / 2,
+        )
     }
 }
 

@@ -24,7 +24,9 @@ impl ToneStage {
             let pos = l * last;
             let (i, frac) = (pos / 255, (pos % 255) as i32);
             let (a, b) = (sorted[i], sorted[(i + 1).min(last)]);
-            std::array::from_fn(|c| (i32::from(a[c]) + (i32::from(b[c]) - i32::from(a[c])) * frac / 255) as u8)
+            std::array::from_fn(|c| {
+                (i32::from(a[c]) + (i32::from(b[c]) - i32::from(a[c])) * frac / 255) as u8
+            })
         }));
         Self { ramp }
     }
@@ -48,7 +50,10 @@ mod tests {
     #[test]
     fn ramp_runs_dark_to_light_through_every_colour() {
         // Deliberately unsorted.
-        let palette = Palette { name: "t".into(), colors: vec![[255, 255, 255], [0, 0, 0], [200, 0, 0]] };
+        let palette = Palette {
+            name: "t".into(),
+            colors: vec![[255, 255, 255], [0, 0, 0], [200, 0, 0]],
+        };
         let tone = ToneStage::new(&palette);
         assert_eq!(tone.ramp[0], [0, 0, 0]);
         assert_eq!(tone.ramp[255], [255, 255, 255]);

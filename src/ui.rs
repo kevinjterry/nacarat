@@ -11,7 +11,9 @@ use embedded_graphics::mono_font::MonoTextStyle;
 use embedded_graphics::pixelcolor::raw::RawU16;
 use embedded_graphics::pixelcolor::Rgb565 as EgRgb565;
 use embedded_graphics::prelude::*;
-use embedded_graphics::primitives::{Circle, PrimitiveStyle, PrimitiveStyleBuilder, Rectangle, RoundedRectangle};
+use embedded_graphics::primitives::{
+    Circle, PrimitiveStyle, PrimitiveStyleBuilder, Rectangle, RoundedRectangle,
+};
 use embedded_graphics::text::{Alignment, Text};
 use esp_idf_svc::sys::EspError;
 
@@ -34,16 +36,36 @@ impl Rect {
     }
 }
 
-pub const SCREEN: Rect = Rect { x: 0, y: 0, w: 480, h: 320 };
+pub const SCREEN: Rect = Rect {
+    x: 0,
+    y: 0,
+    w: 480,
+    h: 320,
+};
 const SIDEBAR_W: u16 = 64;
 const BOTTOM_H: u16 = 64;
 
 /// Left column, full height: menu icons.
-pub const SIDEBAR: Rect = Rect { x: 0, y: 0, w: SIDEBAR_W, h: SCREEN.h };
+pub const SIDEBAR: Rect = Rect {
+    x: 0,
+    y: 0,
+    w: SIDEBAR_W,
+    h: SCREEN.h,
+};
 /// Bottom strip right of the sidebar: image adjustments.
-pub const BOTTOM_BAR: Rect = Rect { x: SIDEBAR_W, y: SCREEN.h - BOTTOM_H, w: SCREEN.w - SIDEBAR_W, h: BOTTOM_H };
+pub const BOTTOM_BAR: Rect = Rect {
+    x: SIDEBAR_W,
+    y: SCREEN.h - BOTTOM_H,
+    w: SCREEN.w - SIDEBAR_W,
+    h: BOTTOM_H,
+};
 /// Live camera view, top right.
-pub const VIEWFINDER: Rect = Rect { x: SIDEBAR_W, y: 0, w: SCREEN.w - SIDEBAR_W, h: SCREEN.h - BOTTOM_H };
+pub const VIEWFINDER: Rect = Rect {
+    x: SIDEBAR_W,
+    y: 0,
+    w: SCREEN.w - SIDEBAR_W,
+    h: SCREEN.h - BOTTOM_H,
+};
 
 const BG: EgRgb565 = EgRgb565::new(3, 6, 3); // near-black
 const PANEL: EgRgb565 = EgRgb565::new(5, 11, 5); // dark grey
@@ -66,7 +88,11 @@ impl Canvas {
     }
 
     pub fn with_size(width: u16, height: u16) -> Self {
-        Self { width, height, pixels: vec![Rgb565::BLACK; usize::from(width) * usize::from(height)] }
+        Self {
+            width,
+            height,
+            pixels: vec![Rgb565::BLACK; usize::from(width) * usize::from(height)],
+        }
     }
 
     /// Copies `rect` of the canvas to the same place on the display.
@@ -76,7 +102,17 @@ impl Canvas {
 
     /// Copies the whole canvas to the display with its top-left at (`x`, `y`).
     pub fn draw_at(&self, display: &mut Display, x: u16, y: u16) -> Result<(), EspError> {
-        self.blit(display, Rect { x: 0, y: 0, w: self.width, h: self.height }, x, y)
+        self.blit(
+            display,
+            Rect {
+                x: 0,
+                y: 0,
+                w: self.width,
+                h: self.height,
+            },
+            x,
+            y,
+        )
     }
 
     /// Copies `src` (canvas coordinates) to the display at (`x`, `y`).
@@ -109,7 +145,8 @@ impl DrawTarget for Canvas {
         let (w, h) = (i32::from(self.width), i32::from(self.height));
         for Pixel(p, color) in pixels {
             if (0..w).contains(&p.x) && (0..h).contains(&p.y) {
-                self.pixels[(p.y * w + p.x) as usize] = Rgb565::from_rgb565(RawU16::from(color).into_inner());
+                self.pixels[(p.y * w + p.x) as usize] =
+                    Rgb565::from_rgb565(RawU16::from(color).into_inner());
             }
         }
         Ok(())
@@ -129,7 +166,9 @@ pub fn logo() -> Canvas {
     let _ = Circle::with_center(centre, u32::from(LOGO_SIZE) - 4)
         .into_styled(PrimitiveStyle::with_stroke(NACARAT, 4))
         .draw(&mut sprite);
-    let _ = Circle::with_center(centre, 12).into_styled(PrimitiveStyle::with_fill(NACARAT)).draw(&mut sprite);
+    let _ = Circle::with_center(centre, 12)
+        .into_styled(PrimitiveStyle::with_fill(NACARAT))
+        .draw(&mut sprite);
     sprite
 }
 
@@ -141,7 +180,12 @@ const PROFILE_NAME_W: i32 = 100;
 
 /// Draws everything into `canvas`. The viewfinder region is left as background (it
 /// serves as the letterbox around previews smaller than the viewfinder).
-pub fn draw_chrome(canvas: &mut Canvas, selected: Option<usize>, profile: &Profile, group: &[Param]) {
+pub fn draw_chrome(
+    canvas: &mut Canvas,
+    selected: Option<usize>,
+    profile: &Profile,
+    group: &[Param],
+) {
     let _ = canvas.clear(BG);
     draw_sidebar(canvas, selected);
     draw_bottom_bar(canvas, profile, group, None, None);
@@ -168,9 +212,14 @@ pub fn menu_name(index: usize) -> &'static str {
 
 /// Redraws the sidebar with `selected` highlighted.
 pub fn draw_sidebar(canvas: &mut Canvas, selected: Option<usize>) {
-    let _ = to_eg(SIDEBAR).into_styled(PrimitiveStyle::with_fill(PANEL)).draw(canvas);
+    let _ = to_eg(SIDEBAR)
+        .into_styled(PrimitiveStyle::with_fill(PANEL))
+        .draw(canvas);
     let label = MonoTextStyle::new(&FONT_7X13_BOLD, TEXT);
-    let button = PrimitiveStyleBuilder::new().stroke_color(OUTLINE).stroke_width(2).build();
+    let button = PrimitiveStyleBuilder::new()
+        .stroke_color(OUTLINE)
+        .stroke_width(2)
+        .build();
     let selected_button = PrimitiveStyleBuilder::new()
         .stroke_color(ACCENT)
         .stroke_width(3)
@@ -183,9 +232,14 @@ pub fn draw_sidebar(canvas: &mut Canvas, selected: Option<usize>) {
             Rectangle::with_center(center, Size::new(48, 48)),
             Size::new(8, 8),
         )
-        .into_styled(if selected == Some(i) { selected_button } else { button })
+        .into_styled(if selected == Some(i) {
+            selected_button
+        } else {
+            button
+        })
         .draw(canvas);
-        let _ = Text::with_alignment(name, center + Point::new(0, 4), label, Alignment::Center).draw(canvas);
+        let _ = Text::with_alignment(name, center + Point::new(0, 4), label, Alignment::Center)
+            .draw(canvas);
     }
 }
 
@@ -201,7 +255,9 @@ pub fn draw_bottom_bar(
     active: Option<usize>,
     status: Option<&[String; 2]>,
 ) {
-    let _ = to_eg(BOTTOM_BAR).into_styled(PrimitiveStyle::with_fill(PANEL)).draw(canvas);
+    let _ = to_eg(BOTTOM_BAR)
+        .into_styled(PrimitiveStyle::with_fill(PANEL))
+        .draw(canvas);
     let label = MonoTextStyle::new(&FONT_6X10, TEXT);
     let dimmed = MonoTextStyle::new(&FONT_6X10, OUTLINE);
     let title = MonoTextStyle::new(&FONT_7X13_BOLD, ACCENT);
@@ -216,7 +272,10 @@ pub fn draw_bottom_bar(
     let _ = Text::new(line1, Point::new(name_left, top + 26), title).draw(canvas);
     if status.is_none() {
         // The size is a button: tap it to step through resolutions.
-        let size_button = Rectangle::new(Point::new(name_left - 4, top + 31), Size::new(PROFILE_NAME_W as u32 - 16, 16));
+        let size_button = Rectangle::new(
+            Point::new(name_left - 4, top + 31),
+            Size::new(PROFILE_NAME_W as u32 - 16, 16),
+        );
         let _ = RoundedRectangle::with_equal_corners(size_button, Size::new(4, 4))
             .into_styled(PrimitiveStyle::with_stroke(OUTLINE, 1))
             .draw(canvas);
@@ -228,23 +287,40 @@ pub fn draw_bottom_bar(
         let track = slider_track(i, slots);
         let Some(value) = param.get(profile) else {
             // Not applicable to this profile (e.g. dither strength on a full-colour profile).
-            let _ = Text::new(&format!("{} n/a", param.label), Point::new(track.x, top + 22), dimmed).draw(canvas);
+            let _ = Text::new(
+                &format!("{} n/a", param.label),
+                Point::new(track.x, top + 22),
+                dimmed,
+            )
+            .draw(canvas);
             continue;
         };
         let style = if active == Some(i) { title } else { label };
         // Truncate long values (e.g. palette names from the card) to the slot width.
         let max_chars = (track.w as usize + 8) / 6;
-        let text: String = format!("{} {}", param.label, param.display(value)).chars().take(max_chars).collect();
+        let text: String = format!("{} {}", param.label, param.display(value))
+            .chars()
+            .take(max_chars)
+            .collect();
         let _ = Text::new(&text, Point::new(track.x, top + 22), style).draw(canvas);
-        let _ = track.into_styled(PrimitiveStyle::with_fill(OUTLINE)).draw(canvas);
+        let _ = track
+            .into_styled(PrimitiveStyle::with_fill(OUTLINE))
+            .draw(canvas);
         // Fill from the neutral point (0, or the minimum for all-positive ranges) to the value.
         let x_at = |v: i32| track.x + (param.fraction(v) * track.w as f32) as i32;
         let (a, b) = (x_at(0.max(param.min)), x_at(value));
-        let fill = Rectangle::new(Point::new(a.min(b), track.y), Size::new((a - b).unsigned_abs().max(2), track.h));
-        let _ = fill.into_styled(PrimitiveStyle::with_fill(ACCENT)).draw(canvas);
+        let fill = Rectangle::new(
+            Point::new(a.min(b), track.y),
+            Size::new((a - b).unsigned_abs().max(2), track.h),
+        );
+        let _ = fill
+            .into_styled(PrimitiveStyle::with_fill(ACCENT))
+            .draw(canvas);
         if active == Some(i) {
             let knob = Rectangle::with_center(Point::new(b, track.y + 3), Size::new(6, 16));
-            let _ = knob.into_styled(PrimitiveStyle::with_fill(TEXT)).draw(canvas);
+            let _ = knob
+                .into_styled(PrimitiveStyle::with_fill(TEXT))
+                .draw(canvas);
         }
     }
 }
@@ -256,7 +332,12 @@ const MAX_SLIDERS: usize = 4;
 fn slider_track(i: usize, slots: usize) -> SliderTrack {
     let slot_w = (i32::from(BOTTOM_BAR.w) - PROFILE_NAME_W) / slots.max(1) as i32;
     let x = i32::from(BOTTOM_BAR.x) + PROFILE_NAME_W + slot_w * i as i32 + 8;
-    SliderTrack { x, y: i32::from(BOTTOM_BAR.y) + 36, w: (slot_w - 16) as u32, h: 6 }
+    SliderTrack {
+        x,
+        y: i32::from(BOTTOM_BAR.y) + 36,
+        w: (slot_w - 16) as u32,
+        h: 6,
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -299,5 +380,8 @@ pub fn slider_fraction(i: usize, group_len: usize, x: u16) -> f32 {
 }
 
 fn to_eg(r: Rect) -> Rectangle {
-    Rectangle::new(Point::new(r.x.into(), r.y.into()), Size::new(r.w.into(), r.h.into()))
+    Rectangle::new(
+        Point::new(r.x.into(), r.y.into()),
+        Size::new(r.w.into(), r.h.into()),
+    )
 }

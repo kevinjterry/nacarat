@@ -52,17 +52,21 @@ pub fn parse(file_name: &str, text: &str) -> Result<Palette, String> {
 
 fn parse_hex(text: &str) -> Result<Vec<Rgb>, String> {
     lines(text, '#')
-        .map(|line| hex_rgb(line.trim_start_matches('#')).ok_or_else(|| format!("bad colour '{line}'")))
+        .map(|line| {
+            hex_rgb(line.trim_start_matches('#')).ok_or_else(|| format!("bad colour '{line}'"))
+        })
         .collect()
 }
 
 fn parse_paint_net(text: &str) -> Result<Vec<Rgb>, String> {
     lines(text, ';')
-        .map(|line| match line.len() {
-            8 => hex_rgb(&line[2..]), // AARRGGBB: drop alpha
-            _ => hex_rgb(line),
-        }
-        .ok_or_else(|| format!("bad colour '{line}'")))
+        .map(|line| {
+            match line.len() {
+                8 => hex_rgb(&line[2..]), // AARRGGBB: drop alpha
+                _ => hex_rgb(line),
+            }
+            .ok_or_else(|| format!("bad colour '{line}'"))
+        })
         .collect()
 }
 
@@ -114,7 +118,8 @@ mod tests {
 
     #[test]
     fn parses_gpl_with_name_and_comments() {
-        let text = "GIMP Palette\nName: Sunset\nColumns: 4\n# a comment\n255 0 0\tRed\n  0 128 255\n";
+        let text =
+            "GIMP Palette\nName: Sunset\nColumns: 4\n# a comment\n255 0 0\tRed\n  0 128 255\n";
         let p = parse("whatever.GPL", text).unwrap();
         assert_eq!(p.name, "Sunset");
         assert_eq!(p.colors, vec![[255, 0, 0], [0, 128, 255]]);
@@ -122,7 +127,11 @@ mod tests {
 
     #[test]
     fn parses_paint_net() {
-        let p = parse("pdn.txt", ";paint.net Palette File\n;Colors: 2\nFF102030\nFFFFFFFF\n").unwrap();
+        let p = parse(
+            "pdn.txt",
+            ";paint.net Palette File\n;Colors: 2\nFF102030\nFFFFFFFF\n",
+        )
+        .unwrap();
         assert_eq!(p.colors, vec![[16, 32, 48], [255, 255, 255]]);
     }
 
@@ -130,7 +139,10 @@ mod tests {
     fn rejects_bad_files() {
         assert!(parse("a.hex", "ff0000\nnope\n").is_err());
         assert!(parse("a.hex", "ff0000\n").is_err(), "one colour");
-        assert!(parse("a.png", "ff0000\n00ff00\n").is_err(), "unknown extension");
+        assert!(
+            parse("a.png", "ff0000\n00ff00\n").is_err(),
+            "unknown extension"
+        );
         let too_many: String = (0..300).map(|i| format!("{:06x}\n", i)).collect();
         assert!(parse("a.hex", &too_many).is_err());
     }
