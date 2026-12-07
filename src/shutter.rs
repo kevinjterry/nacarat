@@ -82,7 +82,7 @@ fn init_power_key<'d>(bus: &'d I2cBus<'_>) -> Result<I2cDevice<'d>, EspError> {
             id[0]
         );
         return Err(EspError::from_infallible::<
-            { esp_idf_svc::sys::ESP_ERR_NOT_FOUND as i32 },
+            { esp_idf_svc::sys::ESP_ERR_NOT_FOUND },
         >());
     }
     let mut enable = [0u8];

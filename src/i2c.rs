@@ -28,12 +28,14 @@ impl<'d> I2cBus<'d> {
         sda: impl OutputPin + InputPin + 'd,
         scl: impl OutputPin + InputPin + 'd,
     ) -> Result<Self, EspError> {
-        let mut config: sys::i2c_master_bus_config_t = Default::default();
-        config.i2c_port = I2C::port() as i32;
-        config.sda_io_num = sda.pin().into();
-        config.scl_io_num = scl.pin().into();
+        let mut config = sys::i2c_master_bus_config_t {
+            i2c_port: I2C::port() as i32,
+            sda_io_num: sda.pin().into(),
+            scl_io_num: scl.pin().into(),
+            glitch_ignore_cnt: 7,
+            ..Default::default()
+        };
         config.__bindgen_anon_1.clk_source = sys::soc_periph_i2c_clk_src_t_I2C_CLK_SRC_DEFAULT;
-        config.glitch_ignore_cnt = 7;
         config.flags.set_enable_internal_pullup(1);
         let mut handle = core::ptr::null_mut();
         // SAFETY: config valid for the call; handle written on success.

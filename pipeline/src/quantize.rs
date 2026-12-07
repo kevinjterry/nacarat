@@ -213,7 +213,7 @@ impl<'a> Diffuser<'a> {
     /// Quantises image row `y` in place, spreading its error to the rows below.
     fn row(&mut self, row: &mut [Rgb], y: usize) {
         let (w, pad) = (row.len(), Self::PAD);
-        let forward = y % 2 == 0;
+        let forward = y.is_multiple_of(2);
         for i in 0..w {
             let x = if forward { i } else { w - 1 - i };
             let err_in = self.rows[0][x + pad];

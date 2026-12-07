@@ -437,17 +437,19 @@ struct PanelIo(sys::esp_lcd_panel_io_handle_t);
 
 impl PanelIo {
     fn new(bus: &SpiBus, cs: i32, dc: i32, done: &BinarySemaphore) -> Result<Self, EspError> {
-        let mut config: sys::esp_lcd_panel_io_spi_config_t = Default::default();
-        config.cs_gpio_num = cs;
-        config.dc_gpio_num = dc;
-        config.spi_mode = 3;
-        config.pclk_hz = PIXEL_CLOCK_HZ;
-        config.trans_queue_depth = 10;
-        config.lcd_cmd_bits = 8;
-        config.lcd_param_bits = 8;
-        config.on_color_trans_done = Some(on_color_trans_done);
-        // The semaphore handle itself is the context; it outlives this IO (see Display).
-        config.user_ctx = done.0.cast();
+        let config = sys::esp_lcd_panel_io_spi_config_t {
+            cs_gpio_num: cs,
+            dc_gpio_num: dc,
+            spi_mode: 3,
+            pclk_hz: PIXEL_CLOCK_HZ,
+            trans_queue_depth: 10,
+            lcd_cmd_bits: 8,
+            lcd_param_bits: 8,
+            on_color_trans_done: Some(on_color_trans_done),
+            // The semaphore handle itself is the context; it outlives this IO (see Display).
+            user_ctx: done.0.cast(),
+            ..Default::default()
+        };
 
         let mut handle: sys::esp_lcd_panel_io_handle_t = core::ptr::null_mut();
         // SAFETY: config is valid for the call; `handle` receives the new IO.
