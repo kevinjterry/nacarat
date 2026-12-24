@@ -4,8 +4,8 @@ An experimental pixel-art point-and-shoot camera, built on the RISC-V ESP32-P4 i
 
 - A live, processed viewfinder on its touchscreen
 - Saves photos as PNGs to a microSD card.
-- Each photo is downsampled, colour-graded, and quantized to a small palette with
-  your choice of dithering (Bayer, Floyd–Steinberg, Atkinson, Sierra, or pattern dithering).
+- Each photo is downsampled, color-graded, and quantized to a small palette with
+  choice of various dithering.
 - More to come
 
 ## Hardware
@@ -34,11 +34,7 @@ If more than one board is connected, set `ESPFLASH_PORT` to the camera's serial 
 
 Nacarat has a set of built-in palettes. To add more, put palette files (`.hex`, `.gpl`, or
 `.txt`, as exported by [Lospec](https://lospec.com/palette-list)) in `NACARAT/PALETTES` on the
-SD card. A few to try are in [`palettes/`](palettes/):
-[Curiosities](https://lospec.com/palette-list/curiosities),
-[Lost Century](https://lospec.com/palette-list/lost-century),
-[Oil 6](https://lospec.com/palette-list/oil-6), and
-[SLSO8](https://lospec.com/palette-list/slso8), all from Lospec.
+SD card.
 
 ## Desktop preview
 
